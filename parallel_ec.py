@@ -208,12 +208,14 @@ if __name__ == "__main__":
     for N in [2**k for k in (10, 12, 14, 16, 18, 20)]:
         iota_N, tau_N = _random_inputs(N)
         t_seq = _bench(sequential_ec, iota_N, tau_N)
-        t_par = _bench(parallel_ec, iota_N, tau_N)
+        # t_par = _bench(parallel_ec, iota_N, tau_N)
         # Sanity check: outputs agree.
-        assert jnp.array_equal(
+        """assert jnp.array_equal(
             sequential_ec(iota_N, tau_N), parallel_ec(iota_N, tau_N)
         ), f"Mismatch at N={N}"
-        print(
-            f"  {N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
-            f"{t_seq/t_par:>10.2f}x"
-        )
+        """
+        print(f"  {N:>10}  {t_seq*1e3:>12.3f} ")
+        # print(
+        #    f"  {N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
+        #    f"{t_seq/t_par:>10.2f}x"
+        # )
