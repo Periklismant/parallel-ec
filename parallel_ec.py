@@ -1,23 +1,12 @@
 """
 Parallel-scan inference for the (deterministic) Event Calculus, in JAX.
 
-Implements Section 2 of the manuscript:
-- The Boolean-pair composition operator (Definition 2):
-      (a_j, b_j) otimes_{B^2} (a_i, b_i) = (a_j AND a_i, (a_j AND b_i) OR b_j)
-- The parallel-scan computation of h[1:N] (Algorithm 1), built on
-  jax.lax.associative_scan.
-- A sequential reference implementation, used to verify correctness on
-  Table 1's example and to benchmark wall-clock time.
-
 JAX's associative_scan returns the inclusive scan
     [a_1, a_1 o a_2, ..., a_1 o ... o a_N],
-which matches expression (15) directly. We therefore do not need the
-prescan-shift trick used in Algorithm 1 lines 6-7 and 13-17; we obtain
-(a*_t, b*_t) for every t in W in one call to associative_scan and then
+We obtain (a*_t, b*_t) for every t in W in one call to associative_scan and then
 apply f_{(a*_t, b*_t)} to h[0] elementwise.
 
-Operand-order convention. The manuscript's recurrence (16) places the later
-element on the left of otimes_{B^2}:
+Operand-order convention. the later element is on the left of otimes_{B^2}:
     (a*_t, b*_t) = (a_t, b_t) o (a*_{t-1}, b*_{t-1}).
 JAX's associative_scan calls fn(earlier, later), so the binary callback
 must be fn(earlier, later) = later o earlier.
@@ -40,8 +29,7 @@ from jax import lax
 def otimes_B2(left, right):
     """
     Composition of parameter pairs: left o right = (a_l AND a_r, (a_l AND b_r) OR b_l).
-
-    Definition 2 verbatim. Inputs are bool arrays of identical shape.
+    Inputs are bool arrays of identical shape.
     """
     a_l, b_l = left
     a_r, b_r = right
