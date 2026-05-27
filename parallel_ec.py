@@ -60,7 +60,7 @@ def clipped_add(a, b):
 bool_matrix_markov_rec = make_markov_rec(mult=jnp.multiply, add=clipped_add)
 """
 
-bool_matrix_markov_rec = make_markov_rec(mult=jnp.logical_and, add=logical_or)
+bool_matrix_markov_rec = make_markov_rec(mult=jnp.logical_and, add=jnp.logical_or)
 
 
 '''
@@ -192,7 +192,7 @@ def parallel_ec_matrix(iota: jnp.ndarray,
     b = iota_shifted                          # (N, C, C)
  
     def fn(earlier, later):
-        return otimes_B(later, earlier)
+        return bool_matrix_markov_rec(later, earlier)
  
     # Scan along the leading axis (the default). Each "element" of the scan
     # is a (C, C) slice; otimes_B operates elementwise via logical_and / logical_or.
@@ -228,7 +228,10 @@ def sequential_ec_matrix(iota: jnp.ndarray,
  
     _, h = lax.scan(step, h0, (iota_shifted, nu_tau_shifted))
     return h
- 
+
+# Parallelisation via vmap
+inner_vmap = jax.vmap(parallel_ec, in_axes=(1, 1), out_axes=1)
+vmap_parallel_ec = jax.jit(jax.vmap(inner_vmap, in_axes=(1, 1), out_axes=1)) 
 
 
 # ---------------------------------------------------------------------------
@@ -345,13 +348,14 @@ if __name__ == "__main__":
         (1,   [2**k for k in (10, 12, 14, 16, 18, 20, 22)]),
         (4,   [2**k for k in (10, 12, 14, 16, 18, 20)]),
         (16,  [2**k for k in (10, 12, 14, 16, 18)]),
-        (64,  [2**k for k in (10, 12, 14)]),
+        (64,  [2**k for k in (10, 12, 14, 16, 18)]),
+        (128,  [2**k for k in (10, 12, 14, 16)]),
     ]
  
     for C, N_values in benchmarks:
         print(f"=== Timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
-        print(f"  {'N':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14}  {'speedup':>10}")
-        print(f"  {'-'*10}  {'-'*14}  {'-'*14}  {'-'*10}")
+        print(f"  {'N':>10}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'vmap par (ms)':>14} {'speedup':>10}")
+        print(f"  {'-'*10}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*14} {'-'*10}")
  
         for N in N_values:
             iota_N, tau_N = _random_inputs_matrix(N, C)
@@ -363,9 +367,10 @@ if __name__ == "__main__":
  
             t_seq = _bench(sequential_ec_matrix, iota_cpu, tau_cpu)
             t_par = _bench(parallel_ec_matrix,   iota_gpu, tau_gpu)
+            t_vmap = _bench(vmap_parallel_ec, iota_gpu, tau_gpu)
  
             speedup = f"{t_seq/t_par:.2f}x"
-            print(f"  {N:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f}  "
+            print(f"  {N:>10}  {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
                   f"{speedup:>10}")
         print()
 
