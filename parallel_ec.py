@@ -30,6 +30,7 @@ import time
 import jax
 import jax.numpy as jnp
 from jax import lax
+import math
 
 
 # ---------------------------------------------------------------------------
@@ -206,28 +207,31 @@ if __name__ == "__main__":
     gpu = jax.devices("gpu")[0]
 
     print("=== Timing benchmark ===")
-    print(f"  {'N':>10}  {'seq (ms)':>12}  {'par (ms)':>12}  {'seq/par':>10}")
-    print(f"  {'-'*10}  {'-'*12}  {'-'*12}  {'-'*10}")
-    for N in [2**k for k in (10, 12, 14, 16, 18, 20)]:
+    print(f"  {'N':>15}  {'seq_cpu (ms)':>15} {'par_cpu (ms)':>15} {'par_gpu (ms)':>15} {'seq_cpu/par_gpu':>17}")
+    #print(f"  {'-'*15}  {'-'*12}  {'-'*12}  {'-'*10}")
+    #for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)]:
+    for N in [2**k for k in (22, 24, 26, 28, 30)]:
         iota_N, tau_N = _random_inputs(N)
 
         iota_cpu = jax.device_put(iota_N, cpu)
         tau_cpu = jax.device_put(tau_N, cpu)
         iota_gpu = jax.device_put(iota_N, gpu)
         tau_gpu = jax.device_put(tau_N, gpu)
-        t_seq = _bench(sequential_ec, iota_cpu, tau_cpu)
+        t_seq_cpu = _bench(sequential_ec, iota_cpu, tau_cpu)
+        #t_seq_gpu = _bench(sequential_ec, iota_gpu, tau_gpu)
         # t_seq_gpu = bench(sequential_ec, iota_gpu, tau_gpu)\n",
-        t_par = _bench(parallel_ec, iota_gpu, tau_gpu)
+        t_par_cpu = _bench(parallel_ec, iota_cpu, tau_cpu)
+        t_par_gpu = _bench(parallel_ec, iota_gpu, tau_gpu)
         # Sanity check: outputs agree.
         """assert jnp.array_equal(
             sequential_ec(iota_N, tau_N), parallel_ec(iota_N, tau_N)
         ), f"Mismatch at N={N}"
         """
         print(
-            f"{N:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f}  {f'{t_seq/t_par:.2f}x':>17}"
+            f"2^{math.log2(N):>3}={N:>10} {t_seq_cpu*1e3:>14.3f}  {t_par_cpu*1e3:>14.3f} {t_par_gpu*1e3:>14.3f} {f'{t_seq_cpu/t_par_gpu:.2f}x':>17}"
         )
 
         # print(
-        #    f"  {N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
+        #    f"  2^{math.log2(N):>3}={N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
         #    f"{t_seq/t_par:>10.2f}x"
         # )
