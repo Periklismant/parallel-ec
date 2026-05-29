@@ -29,12 +29,21 @@ Semiring instantiations:
 from __future__ import annotations
 
 import time
+import os
+os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
 
 import jax
 import jax.numpy as jnp
 from jax import lax
 import math
+import pprint
 
+
+# Number of CPU devices JAX sees
+print(f"CPU devices: {len(jax.devices('cpu'))}")
+print(f"XLA threads: {os.environ.get('XLA_FLAGS', 'default')}")
 
 # ---------------------------------------------------------------------------
 # The composition operator otimes_{B^2} on parameter pairs.
@@ -239,7 +248,7 @@ vmap_parallel_ec = jax.jit(jax.vmap(inner_vmap, in_axes=(1, 1), out_axes=1))
 # ---------------------------------------------------------------------------
 
 
-def _bench(fn, *args, n_warmup: int = 3, n_repeat: int = 20) -> float:
+def _bench(fn, *args, n_warmup: int = 10, n_repeat: int = 50) -> float:
     """
     Time fn(*args) over n_repeat calls after n_warmup untimed calls.
 
@@ -335,75 +344,78 @@ if __name__ == "__main__":
     print(f"  par matches sequential: {bool(jnp.array_equal(h_par_M, h_seq_M))}")
     print()
 
-    # ---------------------------------------------------------------
-    # Timing benchmark.
-    #
-    # Memory per timing: each (N, C, C) bool array is N * C^2 bytes,
-    # and the scan needs a few of them. Adjust the max N per C below
-    # for your hardware. The values here are conservative — feel free
-    # to push the upper bounds on a 24 GB GPU.
-    # ---------------------------------------------------------------
-    benchmarks = [
-        # (C, list of N values to try)
-        (1,   [2**k for k in (10, 12, 14, 16, 18, 20, 22)]),
-        (4,   [2**k for k in (10, 12, 14, 16, 18, 20)]),
-        (16,  [2**k for k in (10, 12, 14, 16, 18)]),
-        (64,  [2**k for k in (10, 12, 14, 16, 18)]),
-        (128,  [2**k for k in (10, 12, 14, 16)]),
-    ]
- 
-    for C, N_values in benchmarks:
-        print(f"=== Timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
-        print(f"  {'N':>10}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'vmap par (ms)':>14} {'speedup':>10}")
-        print(f"  {'-'*10}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*14} {'-'*10}")
- 
-        for N in N_values:
-            iota_N, tau_N = _random_inputs_matrix(N, C)
- 
-            iota_cpu = jax.device_put(iota_N, cpu)
-            tau_cpu  = jax.device_put(tau_N,  cpu)
-            iota_gpu = jax.device_put(iota_N, gpu)
-            tau_gpu  = jax.device_put(tau_N,  gpu)
- 
-            t_seq = _bench(sequential_ec_matrix, iota_cpu, tau_cpu)
-            t_par = _bench(parallel_ec_matrix,   iota_gpu, tau_gpu)
-            t_vmap = _bench(vmap_parallel_ec, iota_gpu, tau_gpu)
- 
-            speedup = f"{t_seq/t_par:.2f}x"
-            print(f"  {N:>10}  {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
-                  f"{speedup:>10}")
+
+    def bench_matrix_bool():
+        # ---------------------------------------------------------------
+        # Timing benchmark.
+        #
+        # Memory per timing: each (N, C, C) bool array is N * C^2 bytes,
+        # and the scan needs a few of them. Adjust the max N per C below
+        # for your hardware. The values here are conservative — feel free
+        # to push the upper bounds on a 24 GB GPU.
+        # ---------------------------------------------------------------
+
+        
+        benchmarks = [(2**i, [2**k for k in range(0,31-2*i,2)]) for i in range(0,15)]
+
+        print("Running the following benchmarks: ")
         print()
+        pprint.pprint(benchmarks)
+        print()
+     
+        for C, N_values in benchmarks:
+            print(f"=== Timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
+            print(f"  {'N':>15}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'vmap par (ms)':>14} {'speedup':>10}")
+            print(f"  {'-'*15}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*14} {'-'*10}")
+     
+            for N in N_values:
+                iota_N, tau_N = _random_inputs_matrix(N, C)
+     
+                iota_cpu = jax.device_put(iota_N, cpu)
+                tau_cpu  = jax.device_put(tau_N,  cpu)
+                iota_gpu = jax.device_put(iota_N, gpu)
+                tau_gpu  = jax.device_put(tau_N,  gpu)
+     
+                t_seq = _bench(sequential_ec_matrix, iota_cpu, tau_cpu)
+                t_par = _bench(parallel_ec_matrix,   iota_gpu, tau_gpu)
+                t_vmap = _bench(vmap_parallel_ec, iota_gpu, tau_gpu)
+     
+                speedup = f"{t_seq/t_par:.2f}x"
+                print(f" 2^{math.log2(N):>3}={N:>10} {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
+                      f"{speedup:>10}")
+            print()
 
-    
-    """
-    print("=== Timing benchmark ===")
-    print(f"  {'N':>15}  {'seq_cpu (ms)':>15} {'par_cpu (ms)':>15} {'par_gpu (ms)':>15} {'seq_cpu/par_gpu':>17}")
-    #print(f"  {'-'*15}  {'-'*12}  {'-'*12}  {'-'*10}")
-    #for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)]:
-    for N in [2**k for k in (22, 24, 26, 28, 30)]:
-        iota_N, tau_N = _random_inputs(N)
+   
+    def bench_scalar_bool():
+        print("=== Timing benchmark ===")
+        print(f"  {'N':>15}  {'seq_cpu (ms)':>15} {'par_cpu (ms)':>15} {'par_gpu (ms)':>15} {'seq_cpu/par_gpu':>17}")
+        #print(f"  {'-'*15}  {'-'*12}  {'-'*12}  {'-'*10}")
+        #for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)]:
+        for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26)]:
+            iota_N, tau_N = _random_inputs(N)
 
-        iota_cpu = jax.device_put(iota_N, cpu)
-        tau_cpu = jax.device_put(tau_N, cpu)
-        iota_gpu = jax.device_put(iota_N, gpu)
-        tau_gpu = jax.device_put(tau_N, gpu)
-        t_seq_cpu = _bench(sequential_ec, iota_cpu, tau_cpu)
-        #t_seq_gpu = _bench(sequential_ec, iota_gpu, tau_gpu)
-        # t_seq_gpu = bench(sequential_ec, iota_gpu, tau_gpu)\n",
-        t_par_cpu = _bench(parallel_ec, iota_cpu, tau_cpu)
-        t_par_gpu = _bench(parallel_ec, iota_gpu, tau_gpu)
-        # Sanity check: outputs agree.
-        '''
-        assert jnp.array_equal(
-            sequential_ec(iota_N, tau_N), parallel_ec(iota_N, tau_N)
-        ), f"Mismatch at N={N}"
-        '''
-        print(
-            f"2^{math.log2(N):>3}={N:>10} {t_seq_cpu*1e3:>14.3f}  {t_par_cpu*1e3:>14.3f} {t_par_gpu*1e3:>14.3f} {f'{t_seq_cpu/t_par_gpu:.2f}x':>17}"
-        )
+            iota_cpu = jax.device_put(iota_N, cpu)
+            tau_cpu = jax.device_put(tau_N, cpu)
+            iota_gpu = jax.device_put(iota_N, gpu)
+            tau_gpu = jax.device_put(tau_N, gpu)
+            t_seq_cpu = _bench(sequential_ec, iota_cpu, tau_cpu)
+            #t_seq_gpu = _bench(sequential_ec, iota_gpu, tau_gpu)
+            # t_seq_gpu = bench(sequential_ec, iota_gpu, tau_gpu)\n",
+            t_par_cpu = _bench(parallel_ec, iota_cpu, tau_cpu)
+            t_par_gpu = _bench(parallel_ec, iota_gpu, tau_gpu)
+            # Sanity check: outputs agree.
+            '''
+            assert jnp.array_equal(
+                sequential_ec(iota_N, tau_N), parallel_ec(iota_N, tau_N)
+            ), f"Mismatch at N={N}"
+            '''
+            print(
+                f"2^{math.log2(N):>3}={N:>10} {t_seq_cpu*1e3:>14.3f}  {t_par_cpu*1e3:>14.3f} {t_par_gpu*1e3:>14.3f} {f'{t_seq_cpu/t_par_gpu:.2f}x':>17}"
+            )
 
-        # print(
-        #    f"  2^{math.log2(N):>3}={N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
-        #    f"{t_seq/t_par:>10.2f}x"
-        # )
-    """
+            # print(
+            #    f"  2^{math.log2(N):>3}={N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
+            #    f"{t_seq/t_par:>10.2f}x"
+            # )
+
+    bench_matrix_bool() 
