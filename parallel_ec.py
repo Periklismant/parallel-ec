@@ -30,9 +30,9 @@ from __future__ import annotations
 
 import time
 import os
-os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
+#os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=false intra_op_parallelism_threads=1"
+#os.environ["OMP_NUM_THREADS"] = "1"
+#os.environ["MKL_NUM_THREADS"] = "1"
 
 import jax
 import jax.numpy as jnp
@@ -357,6 +357,13 @@ if __name__ == "__main__":
 
         
         benchmarks = [(2**i, [2**k for k in range(0,31-2*i,2)]) for i in range(0,15)]
+
+        #benchmarks = [(2**8, [2**4, 2**6, 2**8, 2**10, 2**12, 2**14])]
+        #benchmarks = [(2**10, [2**0, 2**2, 2**4, 2**6, 2**8, 2**10]), 
+        #             (2**12, [2**0, 2**2, 2**4, 2**6]),
+        #             (2**14, [2**0, 2**2])
+        #              ]
+        #benchmarks = [(2**14, [2**0, 2**2])]
 
         print("Running the following benchmarks: ")
         print()
