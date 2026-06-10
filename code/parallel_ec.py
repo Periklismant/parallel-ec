@@ -23,6 +23,8 @@ Convention: time is the LEADING axis throughout. iota and tau have shape
 Semiring instantiations:
 - Scalar:  ({0,1}, AND, OR)            -- the Boolean semiring
 - Matrix:  ({0,1}^{C x C}, AND, OR)    -- the Boolean semiring lifted pointwise
+- Prob:    (R, *, +)                   -- the (sum, product) semiring of reals
+                                          for the probabilistic inertia axiom.
 """
 
 
@@ -59,7 +61,17 @@ def make_markov_rec(mult, add):
     
 bool_markov_rec = make_markov_rec(mult=jnp.logical_and, add=jnp.logical_or)
 
-#prob_markov_rec = make_markov_rec(mult=jnp.multiply, add=jnp.add)
+# Probabilistic composition operator otimes_{R^2} (Definition 7):
+#   (a_j, b_j) o (a_i, b_i) = (a_j * a_i,  a_j * b_i + b_j).
+# This is exactly make_markov_rec with the real (sum, product) semiring, so the
+# Boolean and probabilistic cases share the *same* combinator -- only the
+# multiply/add primitives change.
+prob_markov_rec = make_markov_rec(mult=jnp.multiply, add=jnp.add)
+
+# Floating dtype used by the probabilistic kernels. Switch to jnp.float64 (and
+# call jax.config.update("jax_enable_x64", True) before the first array op) if
+# you need extra precision for very long windows.
+_PROB_DTYPE = jnp.float32
 
 """
 This is the same as logical and and or, so it not needed.
@@ -168,6 +180,108 @@ def sequential_ec(
 
 
 # ===========================================================================
+# Probabilistic EC (scalar): Prob-EC inertia axiom via parallel scan.
+#
+# Following the paper (Section 4.2), the probability that f = v holds obeys
+#   ph[t] = (p_nu_tau[t-1] - p_iota_nu_tau[t-1]) * ph[t-1] + p_iota[t-1]   (eq. 15)
+# i.e. ph[t] = phi^R_t(ph[t-1]) with the affine recurrence
+#   phi^R_{(a,b)}(x) = a * x + b,    a_t = p_nu_tau[t-1] - p_iota_nu_tau[t-1],
+#                                    b_t = p_iota[t-1].
+# Composition of these affine maps is mirrored by otimes_{R^2} (Definition 7),
+# which is `prob_markov_rec`. The only structural changes vs. the Boolean case:
+#   * a_t now subtracts p_iota_nu_tau (the joint P(initiated AND not-terminated))
+#     instead of being ~tau, so there is one extra input array;
+#   * AND/OR become product/sum, and the final apply is `a* * ph0 + b*`.
+#
+# Inputs are the three quantities Prob-EC derives offline via arithmetic
+# circuits, all of shape (N,) with values in [0, 1]:
+#   p_iota        : p_iota[t]        = P(initiatedAt(f=v, t))
+#   p_nu_tau      : p_nu_tau[t]      = P(not terminatedAt(f=v, t)) = 1 - p_tau[t]
+#   p_iota_nu_tau : p_iota_nu_tau[t] = P(initiatedAt(f=v,t) AND not terminatedAt(f=v,t))
+# ===========================================================================
+
+
+@jax.jit
+def parallel_ec_prob(
+    p_iota: jnp.ndarray,
+    p_nu_tau: jnp.ndarray,
+    p_iota_nu_tau: jnp.ndarray,
+    ph0: float = 0.0,
+    p_iota0: float = 0.0,
+    p_nu_tau0: float = 1.0,
+    p_iota_nu_tau0: float = 0.0,
+) -> jnp.ndarray:
+    """
+    Compute ph[1:N] for the probabilistic inertia axiom via parallel scan.
+
+    Arguments:
+      p_iota        : float array (N,), initiation probabilities.
+      p_nu_tau      : float array (N,), non-termination probabilities (1 - p_tau).
+      p_iota_nu_tau : float array (N,), P(initiated AND not-terminated).
+      ph0           : float, P(holdsAt) boundary value before ph[0].
+      p_iota0       : float, boundary value before p_iota[0].
+      p_nu_tau0     : float, boundary value before p_nu_tau[0] (default 1.0).
+      p_iota_nu_tau0: float, boundary value before p_iota_nu_tau[0].
+
+    Returns:
+      ph : float array (N,), holding probabilities.
+    """
+    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
+    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
+
+    # Step 1: build parameter pairs (a_t, b_t), shifted by one (see Boolean case).
+    #   a_t = p_nu_tau[t-1] - p_iota_nu_tau[t-1]
+    #   b_t = p_iota[t-1]
+    p_iota_shifted        = jnp.concatenate([jnp.array([p_iota0],        dtype=_PROB_DTYPE), p_iota[:-1]])
+    p_nu_tau_shifted      = jnp.concatenate([jnp.array([p_nu_tau0],      dtype=_PROB_DTYPE), p_nu_tau[:-1]])
+    p_iota_nu_tau_shifted = jnp.concatenate([jnp.array([p_iota_nu_tau0], dtype=_PROB_DTYPE), p_iota_nu_tau[:-1]])
+    a = p_nu_tau_shifted - p_iota_nu_tau_shifted  # shape (N,)
+    b = p_iota_shifted                            # shape (N,)
+
+    # Step 2: prefix-compose under otimes_{R^2} (same operand order as Boolean).
+    def fn(earlier, later):
+        return prob_markov_rec(later, earlier)
+
+    a_star, b_star = lax.associative_scan(fn, (a, b))  # both shape (N,)
+
+    # Step 3: apply f_{(a*_t, b*_t)}(ph0) = a*_t * ph0 + b*_t in parallel.
+    ph0_f = jnp.asarray(ph0, dtype=_PROB_DTYPE)
+    ph = a_star * ph0_f + b_star  # shape (N,)
+    return ph
+
+
+@jax.jit
+def sequential_ec_prob(
+    p_iota: jnp.ndarray,
+    p_nu_tau: jnp.ndarray,
+    p_iota_nu_tau: jnp.ndarray,
+    ph0: float = 0.0,
+    p_iota0: float = 0.0,
+    p_nu_tau0: float = 1.0,
+    p_iota_nu_tau0: float = 0.0,
+) -> jnp.ndarray:
+    """Sequential reference for the probabilistic scalar case (eq. 15)."""
+    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
+    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
+
+    p_iota_shifted        = jnp.concatenate([jnp.array([p_iota0],        dtype=_PROB_DTYPE), p_iota[:-1]])
+    p_nu_tau_shifted      = jnp.concatenate([jnp.array([p_nu_tau0],      dtype=_PROB_DTYPE), p_nu_tau[:-1]])
+    p_iota_nu_tau_shifted = jnp.concatenate([jnp.array([p_iota_nu_tau0], dtype=_PROB_DTYPE), p_iota_nu_tau[:-1]])
+    a_shifted = p_nu_tau_shifted - p_iota_nu_tau_shifted
+    b_shifted = p_iota_shifted
+
+    def step(ph_prev, inputs):
+        a_prev, b_prev = inputs
+        ph_t = a_prev * ph_prev + b_prev
+        return ph_t, ph_t
+
+    _, ph = lax.scan(step, jnp.asarray(ph0, dtype=_PROB_DTYPE), (a_shifted, b_shifted))
+    return ph
+
+
+# ===========================================================================
 # Matrix EC: each time-point's (a, b) is a C x C Boolean array.
 # Time is the leading axis: inputs have shape (N, C, C).
 # ===========================================================================
@@ -238,9 +352,101 @@ def sequential_ec_matrix(iota: jnp.ndarray,
     _, h = lax.scan(step, h0, (iota_shifted, nu_tau_shifted))
     return h
 
+
+# ===========================================================================
+# Probabilistic EC (matrix): Tensor-pEC inertia axiom via parallel scan.
+# Each time-point's (a, b) is a C x C float array; time is axis 0. This handles
+# all m^2 = C^2 groundings of an FVP in parallel (one independent affine
+# recurrence per (x, y) position), the probabilistic counterpart of
+# parallel_ec_matrix. Inputs have shape (N, C, C) with values in [0, 1].
+# ===========================================================================
+
+
+@jax.jit
+def parallel_ec_prob_matrix(p_iota: jnp.ndarray,
+                            p_nu_tau: jnp.ndarray,
+                            p_iota_nu_tau: jnp.ndarray,
+                            ph0: jnp.ndarray = None,
+                            p_iota0: jnp.ndarray = None,
+                            p_nu_tau0: jnp.ndarray = None,
+                            p_iota_nu_tau0: jnp.ndarray = None) -> jnp.ndarray:
+    """
+    Compute ph[1:N] from (N, C, C) float inputs via parallel scan.
+
+    p_iota, p_nu_tau, p_iota_nu_tau : float arrays (N, C, C); time is axis 0.
+    ph0, p_iota0, p_iota_nu_tau0    : (C, C) boundaries; default zeros.
+    p_nu_tau0                       : (C, C) boundary; default ones.
+    Returns ph of shape (N, C, C).
+    """
+    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
+    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
+    N, C, _ = p_iota.shape
+
+    if ph0            is None: ph0            = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+    if p_iota0        is None: p_iota0        = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+    if p_nu_tau0      is None: p_nu_tau0      = jnp.ones((C, C),  dtype=_PROB_DTYPE)
+    if p_iota_nu_tau0 is None: p_iota_nu_tau0 = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+
+    # Shift along the leading (time) axis.
+    p_iota_shifted        = jnp.concatenate([p_iota0[None, ...],        p_iota[:-1]],        axis=0)
+    p_nu_tau_shifted      = jnp.concatenate([p_nu_tau0[None, ...],      p_nu_tau[:-1]],      axis=0)
+    p_iota_nu_tau_shifted = jnp.concatenate([p_iota_nu_tau0[None, ...], p_iota_nu_tau[:-1]], axis=0)
+    a = p_nu_tau_shifted - p_iota_nu_tau_shifted   # (N, C, C)
+    b = p_iota_shifted                             # (N, C, C)
+
+    def fn(earlier, later):
+        return prob_markov_rec(later, earlier)
+
+    a_star, b_star = lax.associative_scan(fn, (a, b))
+
+    return a_star * ph0[None, ...] + b_star
+
+
+@jax.jit
+def sequential_ec_prob_matrix(p_iota: jnp.ndarray,
+                              p_nu_tau: jnp.ndarray,
+                              p_iota_nu_tau: jnp.ndarray,
+                              ph0: jnp.ndarray = None,
+                              p_iota0: jnp.ndarray = None,
+                              p_nu_tau0: jnp.ndarray = None,
+                              p_iota_nu_tau0: jnp.ndarray = None) -> jnp.ndarray:
+    """Sequential reference for the probabilistic matrix case."""
+    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
+    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
+    N, C, _ = p_iota.shape
+
+    if ph0            is None: ph0            = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+    if p_iota0        is None: p_iota0        = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+    if p_nu_tau0      is None: p_nu_tau0      = jnp.ones((C, C),  dtype=_PROB_DTYPE)
+    if p_iota_nu_tau0 is None: p_iota_nu_tau0 = jnp.zeros((C, C), dtype=_PROB_DTYPE)
+
+    p_iota_shifted        = jnp.concatenate([p_iota0[None, ...],        p_iota[:-1]],        axis=0)
+    p_nu_tau_shifted      = jnp.concatenate([p_nu_tau0[None, ...],      p_nu_tau[:-1]],      axis=0)
+    p_iota_nu_tau_shifted = jnp.concatenate([p_iota_nu_tau0[None, ...], p_iota_nu_tau[:-1]], axis=0)
+    a_shifted = p_nu_tau_shifted - p_iota_nu_tau_shifted
+    b_shifted = p_iota_shifted
+
+    def step(ph_prev, inputs):
+        a_prev, b_prev = inputs
+        ph_t = a_prev * ph_prev + b_prev
+        return ph_t, ph_t
+    
+    _, ph = lax.scan(step, ph0, (a_shifted, b_shifted))
+    return ph
+
+
 # Parallelisation via vmap
 inner_vmap = jax.vmap(parallel_ec, in_axes=(1, 1), out_axes=1)
 vmap_parallel_ec = jax.jit(jax.vmap(inner_vmap, in_axes=(1, 1), out_axes=1)) 
+
+# Probabilistic vmap counterpart: map the scalar prob kernel over both C axes of
+# a (N, C, C) tensor. Boundary kwargs stay scalar and broadcast across positions;
+# pass (C, C) boundary arrays via parallel_ec_prob_matrix if you need per-position
+# boundaries instead.
+inner_vmap_prob = jax.vmap(parallel_ec_prob, in_axes=(1, 1, 1), out_axes=1)
+vmap_parallel_ec_prob = jax.jit(jax.vmap(inner_vmap_prob, in_axes=(1, 1, 1), out_axes=1))
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +482,7 @@ def _bench(fn, *args, n_warmup: int = 10, n_repeat: int = 50) -> float:
 
 def _random_inputs(N: int, seed: int = 0):
     """Generate a random (iota, tau) window of length N."""
-    key = jax.random.PRNGKey(seed)
+    key = jax.random.key(seed)
     k1, k2 = jax.random.split(key)
     # Sparse-ish events: ~10% initiations, ~10% terminations.
     iota = jax.random.bernoulli(k1, p=0.1, shape=(N,))
@@ -285,12 +491,41 @@ def _random_inputs(N: int, seed: int = 0):
 
 def _random_inputs_matrix(N: int, C: int, seed: int = 0):
     """Random (iota, tau) of shape (N, C, C); sparse-ish events."""
-    key = jax.random.PRNGKey(seed)
+    key = jax.random.key(seed)
     k1, k2 = jax.random.split(key)
     iota = jax.random.bernoulli(k1, p=0.1, shape=(N, C, C))
     tau  = jax.random.bernoulli(k2, p=0.1, shape=(N, C, C))
     return iota, tau
 
+
+def _random_inputs_prob(N: int, seed: int = 0):
+    """
+    Random probabilistic window of length N: (p_iota, p_nu_tau, p_iota_nu_tau).
+    p_iota_nu_tau is kept within the Frechet bounds for P(I AND NT), i.e.
+    max(0, p_iota + p_nu_tau - 1) <= p_iota_nu_tau <= min(p_iota, p_nu_tau).
+    """
+    key = jax.random.key(seed)
+    k1, k2, k3 = jax.random.split(key, 3)
+    p_iota   = jax.random.uniform(k1, shape=(N,)) * 0.3
+    p_tau    = jax.random.uniform(k2, shape=(N,)) * 0.3
+    p_nu_tau = 1.0 - p_tau
+    lo = jnp.maximum(0.0, p_iota + p_nu_tau - 1.0)
+    hi = jnp.minimum(p_iota, p_nu_tau)
+    p_iota_nu_tau = lo + (hi - lo) * jax.random.uniform(k3, shape=(N,))
+    return p_iota, p_nu_tau, p_iota_nu_tau
+
+
+def _random_inputs_prob_matrix(N: int, C: int, seed: int = 0):
+    """Random probabilistic inputs of shape (N, C, C); see _random_inputs_prob."""
+    key = jax.random.key(seed)
+    k1, k2, k3 = jax.random.split(key, 3)
+    p_iota   = jax.random.uniform(k1, shape=(N, C, C)) * 0.3
+    p_tau    = jax.random.uniform(k2, shape=(N, C, C)) * 0.3
+    p_nu_tau = 1.0 - p_tau
+    lo = jnp.maximum(0.0, p_iota + p_nu_tau - 1.0)
+    hi = jnp.minimum(p_iota, p_nu_tau)
+    p_iota_nu_tau = lo + (hi - lo) * jax.random.uniform(k3, shape=(N, C, C))
+    return p_iota, p_nu_tau, p_iota_nu_tau
 
 
 
@@ -344,6 +579,48 @@ if __name__ == "__main__":
     print(f"  par matches sequential: {bool(jnp.array_equal(h_par_M, h_seq_M))}")
     print()
 
+    # ----------------------------------------------------------------------
+    # Correctness check (probabilistic case). Two checks:
+    #  (a) Degenerate 0/1 limit: setting probabilities to the Boolean values of
+    #      Table 1 (with p_iota_nu_tau = p_iota * p_nu_tau, the deterministic
+    #      joint) must reproduce Table 1's h exactly.
+    #  (b) Random probabilities: parallel-scan must match the sequential
+    #      recurrence (eq. 15) up to floating-point reassociation error.
+    # ----------------------------------------------------------------------
+    p_iota_tbl        = iota_tbl.astype(_PROB_DTYPE)
+    p_nu_tau_tbl      = 1.0 - tau_tbl.astype(_PROB_DTYPE)
+    p_iota_nu_tau_tbl = p_iota_tbl * p_nu_tau_tbl
+
+    ph_par = parallel_ec_prob(p_iota_tbl, p_nu_tau_tbl, p_iota_nu_tau_tbl)
+    ph_seq = sequential_ec_prob(p_iota_tbl, p_nu_tau_tbl, p_iota_nu_tau_tbl)
+
+    print("=== Correctness (probabilistic scalar) ===")
+    print(f"  ph_par[1:8]  = {[round(float(x), 3) for x in ph_par]}")
+    print(f"  expected     = {expected.astype(int).tolist()}")
+    print(f"  par matches sequential:          {bool(jnp.allclose(ph_par, ph_seq, atol=1e-5))}")
+    print(f"  par matches ground truth (0/1):  {bool(jnp.allclose(ph_par, expected.astype(_PROB_DTYPE), atol=1e-5))}")
+
+    p_iota_r, p_nu_tau_r, p_iota_nu_tau_r = _random_inputs_prob(2 ** 14)
+    ph_par_r = parallel_ec_prob(p_iota_r, p_nu_tau_r, p_iota_nu_tau_r)
+    ph_seq_r = sequential_ec_prob(p_iota_r, p_nu_tau_r, p_iota_nu_tau_r)
+    print(f"  random par vs seq allclose:      {bool(jnp.allclose(ph_par_r, ph_seq_r, atol=1e-5, rtol=1e-4))}")
+    print(f"  random max abs diff:             {float(jnp.max(jnp.abs(ph_par_r - ph_seq_r))):.2e}")
+    print()
+
+    # Probabilistic matrix check: replicate Table 1 across a (T, C, C) tensor.
+    p_iota_M        = jnp.broadcast_to(p_iota_tbl[:, None, None],        (T, C_test, C_test))
+    p_nu_tau_M      = jnp.broadcast_to(p_nu_tau_tbl[:, None, None],      (T, C_test, C_test))
+    p_iota_nu_tau_M = jnp.broadcast_to(p_iota_nu_tau_tbl[:, None, None], (T, C_test, C_test))
+    expected_pM     = jnp.broadcast_to(expected.astype(_PROB_DTYPE)[:, None, None], (T, C_test, C_test))
+
+    ph_par_M = parallel_ec_prob_matrix(p_iota_M, p_nu_tau_M, p_iota_nu_tau_M)
+    ph_seq_M = sequential_ec_prob_matrix(p_iota_M, p_nu_tau_M, p_iota_nu_tau_M)
+
+    print(f"=== Correctness (probabilistic matrix {C_test}x{C_test}) ===")
+    print(f"  par matches expected:   {bool(jnp.allclose(ph_par_M, expected_pM, atol=1e-5))}")
+    print(f"  par matches sequential: {bool(jnp.allclose(ph_par_M, ph_seq_M, atol=1e-5))}")
+    print()
+
 
     def bench_matrix_bool():
         # ---------------------------------------------------------------
@@ -392,6 +669,40 @@ if __name__ == "__main__":
                       f"{speedup:>10}")
             print()
 
+
+    def bench_matrix_prob():
+        # ---------------------------------------------------------------
+        # Probabilistic timing benchmark, mirroring bench_matrix_bool.
+        # Each (N, C, C) float32 array is 4 * N * C^2 bytes (4x the Boolean
+        # case), so reduce the upper bounds accordingly on smaller GPUs.
+        # ---------------------------------------------------------------
+        benchmarks = [(2**i, [2**k for k in range(0, 29 - 2*i, 2)]) for i in range(0, 13)]
+
+        print("Running the following probabilistic benchmarks: ")
+        print()
+        pprint.pprint(benchmarks)
+        print()
+
+        for C, N_values in benchmarks:
+            print(f"=== Prob timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
+            print(f"  {'N':>15}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'vmap par (ms)':>14} {'speedup':>10}")
+            print(f"  {'-'*15}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*14} {'-'*10}")
+
+            for N in N_values:
+                pi_N, pnt_N, pin_N = _random_inputs_prob_matrix(N, C)
+
+                pi_cpu,  pnt_cpu,  pin_cpu  = (jax.device_put(x, cpu) for x in (pi_N, pnt_N, pin_N))
+                pi_gpu,  pnt_gpu,  pin_gpu  = (jax.device_put(x, gpu) for x in (pi_N, pnt_N, pin_N))
+
+                t_seq  = _bench(sequential_ec_prob_matrix, pi_cpu, pnt_cpu, pin_cpu)
+                t_par  = _bench(parallel_ec_prob_matrix,   pi_gpu, pnt_gpu, pin_gpu)
+                t_vmap = _bench(vmap_parallel_ec_prob,     pi_gpu, pnt_gpu, pin_gpu)
+
+                speedup = f"{t_seq/t_par:.2f}x"
+                print(f" 2^{math.log2(N):>3}={N:>10} {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
+                      f"{speedup:>10}")
+            print()
+
    
     def bench_scalar_bool():
         print("=== Timing benchmark ===")
@@ -425,4 +736,5 @@ if __name__ == "__main__":
             #    f"{t_seq/t_par:>10.2f}x"
             # )
 
-    bench_matrix_bool() 
+    #bench_matrix_bool() 
+    bench_matrix_prob()

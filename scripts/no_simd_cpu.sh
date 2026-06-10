@@ -6,4 +6,4 @@ OMP_NUM_THREADS=1 \
 MKL_NUM_THREADS=1 \
 OPENBLAS_NUM_THREADS=1 \
 taskset -c 0 \
-qemu-x86_64 -cpu qemu64 "$PYTHON" parallel_ec.py
+qemu-x86_64 -cpu qemu64 "$PYTHON" ../code/parallel_ec.py
