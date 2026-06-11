@@ -1,635 +1,624 @@
 """
-Parallel-scan inference for the (deterministic) Event Calculus, in JAX.
+Parallel-scan inference for the Event Calculus inertia axiom, in JAX.
 
-Associative_scan returns the inclusive scan
-    [a_1, a_1 o a_2, ..., a_1 o ... o a_N],
-We obtain (a*_t, b*_t) for every t in W in one call to associative_scan and then
-apply f_{(a*_t, b*_t)} to h[0] elementwise.
+The inertia recurrence  h[t] = f_{(a_t, b_t)}(h[t-1])  with
+    f_{(a, b)}(x) = add(mult(a, x), b)
+is solved either sequentially (lax.scan, span O(N)) or by parallel-scan
+(lax.associative_scan, span O(log N)). associative_scan returns the inclusive
+scan [c_1, c_1 o c_2, ..., c_1 o ... o c_N]; we obtain every (a*_t, b*_t) in one
+call and then apply f_{(a*_t, b*_t)} to h[0] elementwise.
 
-Operand-order convention. the later element is on the left of otimes_{B^2}:
-    (a*_t, b*_t) = (a_t, b_t) o (a*_{t-1}, b*_{t-1}).
-Associative_scan calls fn(earlier, later), so the binary callback
-must be fn(earlier, later) = later o earlier.
+Two axes of variation, and nothing else:
 
-Two modes:
-- Scalar: each time-point's (a, b) pair is a single Boolean. Models a single
-  fluent-value pair (FVP).
-- Matrix: each time-point's (a, b) pair is a C x C Boolean array. Models
-  C^2 independent FVPs evaluated in parallel via elementwise operations.
+  * Semiring
+      BOOL : ({0,1}, AND, OR)   -- the deterministic inertia axiom (rules 5-6)
+      PROB : (R,     *,   +)    -- the probabilistic inertia axiom (eq. 15)
+  * Algorithm
+      parallel=False : sequential reference (lax.scan)
+      parallel=True  : parallel-scan       (lax.associative_scan)
 
-Convention: time is the LEADING axis throughout. iota and tau have shape
-(N,) in the scalar case and (N, C, C) in the matrix case.
+Shape is NOT an axis. Time is always the leading axis; the trailing shape is
+free. (N,) models one fluent-value pair; (N, C, C) models C^2 independent FVPs
+evaluated in parallel. The same code path serves both, because every operator
+broadcasts elementwise and the boundary shift is along axis 0.
 
-Semiring instantiations:
-- Scalar:  ({0,1}, AND, OR)            -- the Boolean semiring
-- Matrix:  ({0,1}^{C x C}, AND, OR)    -- the Boolean semiring lifted pointwise
-- Prob:    (R, *, +)                   -- the (sum, product) semiring of reals
-                                          for the probabilistic inertia axiom.
+Operand-order convention: the later element sits on the LEFT of the composition,
+    (a*_t, b*_t) = (a_t, b_t) o (a*_{t-1}, b*_{t-1}),
+and associative_scan calls fn(earlier, later), so the callback returns
+later o earlier.
 """
-
 
 from __future__ import annotations
 
+import functools
+import math
 import time
-import os
+from typing import Callable, NamedTuple
 
 import jax
 import jax.numpy as jnp
 from jax import lax
-import math
-import pprint
+import numpy as np
 
-
-# Number of CPU devices JAX sees
-print(f"CPU devices: {len(jax.devices('cpu'))}")
-print(f"XLA threads: {os.environ.get('XLA_FLAGS', 'default')}")
-
-# ---------------------------------------------------------------------------
-# The composition operator on parameter pairs.
-# ---------------------------------------------------------------------------
-
-def make_markov_rec(mult, add): 
-    """Build the parameter-pair composition operator for a given semiring."""
-    def markov_rec(left, right):
-        a_l, b_l = left
-        a_r, b_r = right
-        return (mult(a_l, a_r), add(mult(a_l, b_r), b_l))
-    return markov_rec
-    
-bool_markov_rec = make_markov_rec(mult=jnp.logical_and, add=jnp.logical_or)
-prob_markov_rec = make_markov_rec(mult=jnp.multiply, add=jnp.add)
-
-# Floating dtype used by the probabilistic kernels. Switch to jnp.float64 (and
-# call jax.config.update("jax_enable_x64", True) before the first array op) if
-# you need extra precision for very long windows.
+# Floating dtype for the probabilistic kernels. For very long windows, switch to
+# float64 (and call jax.config.update("jax_enable_x64", True) before any array op).
 _PROB_DTYPE = jnp.float32
 
 
-# ---------------------------------------------------------------------------
-# The parallel-scan inference algorithm.
-# ---------------------------------------------------------------------------
+# ===========================================================================
+# Semirings
+# ===========================================================================
+
+class Semiring(NamedTuple):
+    """A (mult, add) pair. mult is the AND-analogue, add the OR-analogue."""
+    mult: Callable
+    add: Callable
 
 
-@jax.jit
-def parallel_ec(
-    iota: jnp.ndarray,
-    tau: jnp.ndarray,
-    h0: bool = False,
-    iota0: bool = False,
-    tau0: bool = False,
-) -> jnp.ndarray:
+BOOL = Semiring(mult=jnp.logical_and, add=jnp.logical_or)
+PROB = Semiring(mult=jnp.multiply, add=jnp.add)
+
+
+def _compose(sr: Semiring) -> Callable:
+    """Parameter-pair composition for semiring `sr`, mirroring function composition.
+
+    (a_l, b_l) o (a_r, b_r) = (a_l * a_r,  a_l * b_r + b_l)   [in semiring ops]
     """
-    Compute h[1:N] from the initiation/termination arrays via parallel scan.
-
-    Arguments:
-      iota   : bool array of shape (N,),
-      tau    : bool array of shape (N,).
-      h0     : bool, boundary value before h[0].
-      iota0  : bool, boundary value before iota[0].
-      tau0   : bool, boundary value before tau[0].
-
-    Returns:
-      h : bool array of shape (N,).
-    """
-    iota = jnp.asarray(iota, dtype=jnp.bool_)
-    tau = jnp.asarray(tau, dtype=jnp.bool_)
-
-    iota_shifted = jnp.concatenate([jnp.array([iota0], dtype=jnp.bool_), iota[:-1]])
-    tau_shifted = jnp.concatenate([jnp.array([tau0], dtype=jnp.bool_), tau[:-1]])
-    a = ~tau_shifted  # shape (N,)
-    b = iota_shifted  # shape (N,)
-
-    def fn(earlier, later):
-        return bool_markov_rec(later, earlier)
-
-    a_star, b_star = lax.associative_scan(fn, (a, b))  # both shape (N,)
-
-    # apply f_{(a*_t, b*_t)} to h[0] in parallel.
-    # f_{(a, b)}(x) = (a AND x) OR b.
-    h0_b = jnp.bool_(h0)
-    h = (a_star & h0_b) | b_star  # shape (N,)
-    return h
-
-@jax.jit
-def sequential_ec(
-    iota: jnp.ndarray,
-    tau: jnp.ndarray,
-    h0: bool = False,
-    iota0: bool = False,
-    tau0: bool = False,
-) -> jnp.ndarray:
-
-    iota = jnp.asarray(iota, dtype=jnp.bool_)
-    tau = jnp.asarray(tau, dtype=jnp.bool_)
-
-    iota_shifted = jnp.concatenate([jnp.array([iota0], dtype=jnp.bool_), iota[:-1]])
-    tau_shifted = jnp.concatenate([jnp.array([tau0], dtype=jnp.bool_), tau[:-1]])
-    nu_tau_shifted = ~tau_shifted
-
-    def step(h_prev, inputs):
-        i_prev, nt_prev = inputs
-        h_t = i_prev | (h_prev & nt_prev)
-        return h_t, h_t
-
-    _, h = lax.scan(step, jnp.bool_(h0), (iota_shifted, nu_tau_shifted))
-    return h
-
-
-@jax.jit
-def parallel_ec_prob(
-    p_iota: jnp.ndarray,
-    p_nu_tau: jnp.ndarray,
-    p_iota_nu_tau: jnp.ndarray,
-    ph0: float = 0.0,
-    p_iota0: float = 0.0,
-    p_nu_tau0: float = 1.0,
-    p_iota_nu_tau0: float = 0.0,
-) -> jnp.ndarray:
-    """
-    Compute ph[1:N] for the probabilistic inertia axiom via parallel scan.
-
-    Arguments:
-      p_iota        : float array (N,), initiation probabilities.
-      p_nu_tau      : float array (N,), non-termination probabilities (1 - p_tau).
-      p_iota_nu_tau : float array (N,), P(initiated AND not-terminated).
-      ph0           : float, P(holdsAt) boundary value before ph[0].
-      p_iota0       : float, boundary value before p_iota[0].
-      p_nu_tau0     : float, boundary value before p_nu_tau[0] (default 1.0).
-      p_iota_nu_tau0: float, boundary value before p_iota_nu_tau[0].
-
-    Returns:
-      ph : float array (N,), holding probabilities.
-    """
-    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
-    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
-
-    p_iota_shifted        = jnp.concatenate([jnp.array([p_iota0],        dtype=_PROB_DTYPE), p_iota[:-1]])
-    p_nu_tau_shifted      = jnp.concatenate([jnp.array([p_nu_tau0],      dtype=_PROB_DTYPE), p_nu_tau[:-1]])
-    p_iota_nu_tau_shifted = jnp.concatenate([jnp.array([p_iota_nu_tau0], dtype=_PROB_DTYPE), p_iota_nu_tau[:-1]])
-    a = p_nu_tau_shifted - p_iota_nu_tau_shifted  # shape (N,)
-    b = p_iota_shifted                            # shape (N,)
-
-    def fn(earlier, later):
-        return prob_markov_rec(later, earlier)
-
-    a_star, b_star = lax.associative_scan(fn, (a, b))  # both shape (N,)
-
-    ph0_f = jnp.asarray(ph0, dtype=_PROB_DTYPE)
-    ph = a_star * ph0_f + b_star  # shape (N,)
-    return ph
-
-
-@jax.jit
-def sequential_ec_prob(
-    p_iota: jnp.ndarray,
-    p_nu_tau: jnp.ndarray,
-    p_iota_nu_tau: jnp.ndarray,
-    ph0: float = 0.0,
-    p_iota0: float = 0.0,
-    p_nu_tau0: float = 1.0,
-    p_iota_nu_tau0: float = 0.0,
-) -> jnp.ndarray:
-    """Sequential reference for the probabilistic scalar case (eq. 15)."""
-    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
-    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
-
-    p_iota_shifted        = jnp.concatenate([jnp.array([p_iota0],        dtype=_PROB_DTYPE), p_iota[:-1]])
-    p_nu_tau_shifted      = jnp.concatenate([jnp.array([p_nu_tau0],      dtype=_PROB_DTYPE), p_nu_tau[:-1]])
-    p_iota_nu_tau_shifted = jnp.concatenate([jnp.array([p_iota_nu_tau0], dtype=_PROB_DTYPE), p_iota_nu_tau[:-1]])
-    a_shifted = p_nu_tau_shifted - p_iota_nu_tau_shifted
-    b_shifted = p_iota_shifted
-
-    def step(ph_prev, inputs):
-        a_prev, b_prev = inputs
-        ph_t = a_prev * ph_prev + b_prev
-        return ph_t, ph_t
-
-    _, ph = lax.scan(step, jnp.asarray(ph0, dtype=_PROB_DTYPE), (a_shifted, b_shifted))
-    return ph
+    def rec(left, right):
+        a_l, b_l = left
+        a_r, b_r = right
+        return sr.mult(a_l, a_r), sr.add(sr.mult(a_l, b_r), b_l)
+    return rec
 
 
 # ===========================================================================
-# Matrix EC: each time-point's (a, b) is a C x C Boolean array.
-# Time is the leading axis: inputs have shape (N, C, C).
+# Core: build (a, b), then scan
 # ===========================================================================
 
+def _shift(x: jnp.ndarray, boundary) -> jnp.ndarray:
+    """Prepend a boundary slice along the time axis and drop the last step.
 
-@jax.jit
-def parallel_ec_matrix(iota: jnp.ndarray,
-                       tau: jnp.ndarray,
-                       h0: jnp.ndarray = None,
-                       iota0: jnp.ndarray = None,
-                       tau0: jnp.ndarray = None) -> jnp.ndarray:
+    Works for any leading-axis shape: `boundary` may be a scalar (broadcast to
+    x.shape[1:]) or already shaped like a single time slice.
     """
-    Compute h[1:N] from (N, C, C) Boolean inputs via parallel scan.
- 
-    iota, tau : bool arrays of shape (N, C, C); time is axis 0.
-    h0, iota0, tau0 : (C, C) Boolean boundary values; if None, zeros are used.
-    Returns h of shape (N, C, C).
-    """
-    iota = jnp.asarray(iota, dtype=jnp.bool_)
-    tau  = jnp.asarray(tau,  dtype=jnp.bool_)
-    N, C, _ = iota.shape
- 
-    if h0    is None: h0    = jnp.zeros((C, C), dtype=jnp.bool_)
-    if iota0 is None: iota0 = jnp.zeros((C, C), dtype=jnp.bool_)
-    if tau0  is None: tau0  = jnp.zeros((C, C), dtype=jnp.bool_)
- 
-    # Shift along the leading (time) axis: prepend boundary, drop last.
-    iota_shifted = jnp.concatenate([iota0[None, ...], iota[:-1]], axis=0)
-    tau_shifted  = jnp.concatenate([tau0 [None, ...], tau [:-1]], axis=0)
-    a = ~tau_shifted                          # (N, C, C)
-    b = iota_shifted                          # (N, C, C)
- 
-    def fn(earlier, later):
-        return bool_markov_rec(later, earlier)
- 
-    # Scan along the leading axis (the default). Each "element" of the scan
-    # is a (C, C) slice; otimes_B operates elementwise via logical_and / logical_or.
-    a_star, b_star = lax.associative_scan(fn, (a, b))
- 
-    # Broadcast h0 across the time axis when applying f_{(a*, b*)}.
-    return (a_star & h0[None, ...]) | b_star
+    boundary = jnp.broadcast_to(jnp.asarray(boundary, x.dtype), x.shape[1:])
+    return jnp.concatenate([boundary[None, ...], x[:-1]], axis=0)
 
 
-@jax.jit
-def sequential_ec_matrix(iota: jnp.ndarray,
-                         tau: jnp.ndarray,
-                         h0: jnp.ndarray = None,
-                         iota0: jnp.ndarray = None,
-                         tau0: jnp.ndarray = None) -> jnp.ndarray:
-    """Sequential reference for the matrix case."""
-    iota = jnp.asarray(iota, dtype=jnp.bool_)
-    tau  = jnp.asarray(tau,  dtype=jnp.bool_)
-    N, C, _ = iota.shape
- 
-    if h0    is None: h0    = jnp.zeros((C, C), dtype=jnp.bool_)
-    if iota0 is None: iota0 = jnp.zeros((C, C), dtype=jnp.bool_)
-    if tau0  is None: tau0  = jnp.zeros((C, C), dtype=jnp.bool_)
- 
-    iota_shifted = jnp.concatenate([iota0[None, ...], iota[:-1]], axis=0)
-    tau_shifted  = jnp.concatenate([tau0 [None, ...], tau [:-1]], axis=0)
-    nu_tau_shifted = ~tau_shifted
- 
-    def step(h_prev, inputs):
-        i_prev, nt_prev = inputs
-        h_t = i_prev | (h_prev & nt_prev)
+def _inertia(a, b, h0, sr: Semiring, parallel: bool) -> jnp.ndarray:
+    """Apply the inertia recurrence given precomputed parameter arrays a, b."""
+    if parallel:
+        rec = _compose(sr)
+        fn = lambda earlier, later: rec(later, earlier)  # later o earlier
+        a_star, b_star = lax.associative_scan(fn, (a, b))
+        return sr.add(sr.mult(a_star, h0), b_star)
+
+    def step(h_prev, ab):
+        a_t, b_t = ab
+        h_t = sr.add(sr.mult(a_t, h_prev), b_t)
         return h_t, h_t
- 
-    _, h = lax.scan(step, h0, (iota_shifted, nu_tau_shifted))
+
+    _, h = lax.scan(step, h0, (a, b))
     return h
 
 
-@jax.jit
-def parallel_ec_prob_matrix(p_iota: jnp.ndarray,
-                            p_nu_tau: jnp.ndarray,
-                            p_iota_nu_tau: jnp.ndarray,
-                            ph0: jnp.ndarray = None,
-                            p_iota0: jnp.ndarray = None,
-                            p_nu_tau0: jnp.ndarray = None,
-                            p_iota_nu_tau0: jnp.ndarray = None) -> jnp.ndarray:
-    """
-    Compute ph[1:N] from (N, C, C) float inputs via parallel scan.
-
-    p_iota, p_nu_tau, p_iota_nu_tau : float arrays (N, C, C); time is axis 0.
-    ph0, p_iota0, p_iota_nu_tau0    : (C, C) boundaries; default zeros.
-    p_nu_tau0                       : (C, C) boundary; default ones.
-    Returns ph of shape (N, C, C).
-    """
-    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
-    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
-    N, C, _ = p_iota.shape
-
-    if ph0            is None: ph0            = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-    if p_iota0        is None: p_iota0        = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-    if p_nu_tau0      is None: p_nu_tau0      = jnp.ones((C, C),  dtype=_PROB_DTYPE)
-    if p_iota_nu_tau0 is None: p_iota_nu_tau0 = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-
-    # Shift along the leading (time) axis.
-    p_iota_shifted        = jnp.concatenate([p_iota0[None, ...],        p_iota[:-1]],        axis=0)
-    p_nu_tau_shifted      = jnp.concatenate([p_nu_tau0[None, ...],      p_nu_tau[:-1]],      axis=0)
-    p_iota_nu_tau_shifted = jnp.concatenate([p_iota_nu_tau0[None, ...], p_iota_nu_tau[:-1]], axis=0)
-    a = p_nu_tau_shifted - p_iota_nu_tau_shifted   # (N, C, C)
-    b = p_iota_shifted                             # (N, C, C)
-
-    def fn(earlier, later):
-        return prob_markov_rec(later, earlier)
-
-    a_star, b_star = lax.associative_scan(fn, (a, b))
-
-    return a_star * ph0[None, ...] + b_star
+def _boolean(iota, tau, h0, iota0, tau0, parallel):
+    iota = jnp.asarray(iota, jnp.bool_)
+    tau = jnp.asarray(tau, jnp.bool_)
+    a = ~_shift(tau, tau0)        # a_t = not tau[t-1]
+    b = _shift(iota, iota0)       # b_t = iota[t-1]
+    h0 = jnp.broadcast_to(jnp.asarray(h0, jnp.bool_), iota.shape[1:])
+    return _inertia(a, b, h0, BOOL, parallel)
 
 
-@jax.jit
-def sequential_ec_prob_matrix(p_iota: jnp.ndarray,
-                              p_nu_tau: jnp.ndarray,
-                              p_iota_nu_tau: jnp.ndarray,
-                              ph0: jnp.ndarray = None,
-                              p_iota0: jnp.ndarray = None,
-                              p_nu_tau0: jnp.ndarray = None,
-                              p_iota_nu_tau0: jnp.ndarray = None) -> jnp.ndarray:
-    p_iota        = jnp.asarray(p_iota,        dtype=_PROB_DTYPE)
-    p_nu_tau      = jnp.asarray(p_nu_tau,      dtype=_PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, dtype=_PROB_DTYPE)
-    N, C, _ = p_iota.shape
-
-    if ph0            is None: ph0            = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-    if p_iota0        is None: p_iota0        = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-    if p_nu_tau0      is None: p_nu_tau0      = jnp.ones((C, C),  dtype=_PROB_DTYPE)
-    if p_iota_nu_tau0 is None: p_iota_nu_tau0 = jnp.zeros((C, C), dtype=_PROB_DTYPE)
-
-    p_iota_shifted        = jnp.concatenate([p_iota0[None, ...],        p_iota[:-1]],        axis=0)
-    p_nu_tau_shifted      = jnp.concatenate([p_nu_tau0[None, ...],      p_nu_tau[:-1]],      axis=0)
-    p_iota_nu_tau_shifted = jnp.concatenate([p_iota_nu_tau0[None, ...], p_iota_nu_tau[:-1]], axis=0)
-    a_shifted = p_nu_tau_shifted - p_iota_nu_tau_shifted
-    b_shifted = p_iota_shifted
-
-    def step(ph_prev, inputs):
-        a_prev, b_prev = inputs
-        ph_t = a_prev * ph_prev + b_prev
-        return ph_t, ph_t
-    
-    _, ph = lax.scan(step, ph0, (a_shifted, b_shifted))
-    return ph
+def _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+          ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel):
+    p_iota = jnp.asarray(p_iota, _PROB_DTYPE)
+    p_nu_tau = jnp.asarray(p_nu_tau, _PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, _PROB_DTYPE)
+    a = _shift(p_nu_tau, p_nu_tau0) - _shift(p_iota_nu_tau, p_iota_nu_tau0)
+    b = _shift(p_iota, p_iota0)
+    ph0 = jnp.broadcast_to(jnp.asarray(ph0, _PROB_DTYPE), p_iota.shape[1:])
+    return _inertia(a, b, ph0, PROB, parallel)
 
 
-# Empirical result: vmap does not change the execution times.
+# ===========================================================================
+# Public API. One function per semiring; the single `parallel` flag selects
+# the algorithm. `parallel` is a static jit argument (it picks the control flow).
+# ===========================================================================
 
-# Parallelisation via vmap
-#inner_vmap = jax.vmap(parallel_ec, in_axes=(1, 1), out_axes=1)
-#vmap_parallel_ec = jax.jit(jax.vmap(inner_vmap, in_axes=(1, 1), out_axes=1)) 
-
-# Probabilistic vmap counterpart: map the scalar prob kernel over both C axes of
-# a (N, C, C) tensor. Boundary kwargs stay scalar and broadcast across positions;
-# pass (C, C) boundary arrays via parallel_ec_prob_matrix if you need per-position
-# boundaries instead.
-#inner_vmap_prob = jax.vmap(parallel_ec_prob, in_axes=(1, 1, 1), out_axes=1)
-#vmap_parallel_ec_prob = jax.jit(jax.vmap(inner_vmap_prob, in_axes=(1, 1, 1), out_axes=1))
+@functools.partial(jax.jit, static_argnames=("parallel",))
+def boolean_ec(iota, tau, *, h0=False, iota0=False, tau0=False, parallel=True):
+    """Deterministic inertia. iota, tau: bool arrays, shape (N, ...). Returns h."""
+    return _boolean(iota, tau, h0, iota0, tau0, parallel)
 
 
-# ---------------------------------------------------------------------------
-# Helpers for benchmarking.
-# ---------------------------------------------------------------------------
+@functools.partial(jax.jit, static_argnames=("parallel",))
+def prob_ec(p_iota, p_nu_tau, p_iota_nu_tau, *,
+            ph0=0.0, p_iota0=0.0, p_nu_tau0=1.0, p_iota_nu_tau0=0.0, parallel=True):
+    """Probabilistic inertia (eq. 15). Float arrays, shape (N, ...). Returns ph."""
+    return _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+                 ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel)
 
 
-def _bench(fn, *args, n_warmup: int = 10, n_repeat: int = 50) -> float:
-    """
-    Time fn(*args) over n_repeat calls after n_warmup untimed calls.
+# ===========================================================================
+# Random inputs (time = leading axis; C=1 gives the scalar / single-FVP case)
+# ===========================================================================
 
-    block_until_ready() forces JAX to wait for asynchronous device dispatch
-    to complete; without it, the elapsed time would only measure the time
-    to enqueue work, not to execute it.
-
-    Returns the median wall-clock time per call, in seconds.
-    """
-    # Warm-up: triggers JIT compilation on the first call and pre-warms caches.
-    for _ in range(n_warmup):
-        out = fn(*args)
-        out.block_until_ready()
-
-    timings = []
-    for _ in range(n_repeat):
-        t0 = time.perf_counter()
-        out = fn(*args)
-        out.block_until_ready()
-        t1 = time.perf_counter()
-        timings.append(t1 - t0)
-    timings.sort()
-    return timings[len(timings) // 2]
-
-
-def _random_inputs(N: int, C: int = 1, seed: int = 0):
-    """Random (iota, tau) of shape (N, C, C); sparse-ish events."""
-    key = jax.random.key(seed)
-    k1, k2 = jax.random.split(key)
-    iota = jax.random.bernoulli(k1, p=0.1, shape=(N, C, C))
-    tau  = jax.random.bernoulli(k2, p=0.1, shape=(N, C, C))
+def random_boolean_inputs(N, C=1, seed=0, p=0.1):
+    k1, k2 = jax.random.split(jax.random.key(seed))
+    iota = jax.random.bernoulli(k1, p=p, shape=(N, C, C))
+    tau = jax.random.bernoulli(k2, p=p, shape=(N, C, C))
     return iota, tau
 
 
-def _random_inputs_prob(N: int, C: int = 1, seed: int = 0):
-    """Random probabilistic inputs of shape (N, C, C); see _random_inputs_prob."""
-    key = jax.random.key(seed)
-    k1, k2, k3 = jax.random.split(key, 3)
-    p_iota   = jax.random.uniform(k1, shape=(N, C, C)) * 0.3
-    p_tau    = jax.random.uniform(k2, shape=(N, C, C)) * 0.3
+def random_prob_inputs(N, C=1, seed=0):
+    k1, k2, k3 = jax.random.split(jax.random.key(seed), 3)
+    p_iota = jax.random.uniform(k1, shape=(N, C, C)) * 0.3
+    p_tau = jax.random.uniform(k2, shape=(N, C, C)) * 0.3
     p_nu_tau = 1.0 - p_tau
+    # P(I and NT) constrained to the Frechet bounds given the marginals.
     lo = jnp.maximum(0.0, p_iota + p_nu_tau - 1.0)
     hi = jnp.minimum(p_iota, p_nu_tau)
     p_iota_nu_tau = lo + (hi - lo) * jax.random.uniform(k3, shape=(N, C, C))
     return p_iota, p_nu_tau, p_iota_nu_tau
 
 
+# ===========================================================================
+# Benchmarking
+# ===========================================================================
+
+# Any single configuration whose runtime exceeds this many seconds is skipped,
+# and all larger N (at the same C) are skipped too. This is what keeps the slow
+# sequential-on-GPU runs from stalling the sweep. Tune to taste.
+TIME_BUDGET_S = 10.0
 
 
-# ---------------------------------------------------------------------------
-# Demo: correctness on running example + timing benchmark over a range of N.
-# ---------------------------------------------------------------------------
+def _device(kind):
+    """Return the first device of `kind`, or None if that backend is unavailable."""
+    try:
+        return jax.devices(kind)[0]
+    except (RuntimeError, ValueError, IndexError):
+        return None
 
-if __name__ == "__main__":
-    print(f"JAX backend: {jax.default_backend()}, devices: {jax.devices()}")
-    print()
 
-    cpu = jax.devices("cpu")[0]
-    gpu = jax.devices("gpu")[0]
+def _bench(fn, *args, n_warmup=5, n_repeat=30, budget=TIME_BUDGET_S):
+    """Median wall-clock seconds per call. Returns math.inf if `budget` is exceeded.
 
-    # --- Correctness check on Table 1 -------------------------------------
-    iota_tbl = jnp.array([1, 0, 0, 1, 0, 1, 0, 0], dtype=jnp.bool_)
-    tau_tbl = jnp.array([0, 0, 1, 0, 0, 0, 1, 0], dtype=jnp.bool_)
+    The inputs in *args are expected to be already device-resident, so transfer
+    is NOT timed. block_until_ready() forces JAX's async dispatch to complete;
+    without it we would only time work enqueueing.
+
+    The first call is an UNtimed warm-up that triggers JIT compilation; the
+    budget is then checked against a single post-compile execution, so the
+    threshold reflects run time, not one-off compile time. If that one execution
+    exceeds the budget we bail with inf, so a pathologically slow configuration
+    (e.g. sequential-on-GPU at large N) costs ~one execution, not n_repeat.
+    """
+    fn(*args).block_until_ready()                      # warm-up: compile (untimed)
+
+    t0 = time.perf_counter()
+    fn(*args).block_until_ready()                      # gate: one compiled execution
+    if budget is not None and (time.perf_counter() - t0) > budget:
+        return math.inf
+
+    for _ in range(n_warmup):
+        fn(*args).block_until_ready()
+
+    times = []
+    for _ in range(n_repeat):
+        t0 = time.perf_counter()
+        fn(*args).block_until_ready()
+        times.append(time.perf_counter() - t0)
+    times.sort()
+    return times[len(times) // 2]
+
+
+def _ms(x):
+    return "  --  " if (x is None or math.isinf(x)) else f"{x * 1e3:.3f}"
+
+
+def _print_header(col_keys):
+    cols = "".join(f"{k:>14}" for k in col_keys)
+    print(f"{'N':>12}{'C':>6}{cols}{'speedup':>10}")
+    print("-" * (12 + 6 + 14 * len(col_keys) + 10))
+
+
+def _print_row(row, col_keys):
+    cells = "".join(f"{_ms(row[k]):>14}" for k in col_keys)
+    # Speedup = best sequential / best parallel, when both are available.
+    seqs = [row[k] for k in col_keys if k.startswith("seq") and isinstance(row[k], float) and math.isfinite(row[k])]
+    pars = [row[k] for k in col_keys if k.startswith("par") and isinstance(row[k], float) and math.isfinite(row[k])]
+    speed = f"{min(seqs) / min(pars):.1f}x" if seqs and pars else "--"
+    print(f"{row['N']:>12}{row['C']:>6}{cells}{speed:>10}")
+
+
+def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, seed=0):
+    """Sweep all available {CPU, GPU} x {sequential, parallel} configurations.
+
+    kind:      "boolean" or "prob".
+    budget:    per-configuration time cap in seconds (see _bench); larger N at the
+               same C are skipped once a configuration exceeds it.
+    max_bytes: if set, (N, C) pairs whose arrays would not fit are skipped before
+               allocation, so the sweep never OOMs the device. A single input is
+               N*C*C * (1 byte bool | 4 byte float); the scan needs several copies,
+               hence the conservative x8 factor below.
+
+    Returns the list of result rows; each row maps a column key like "seq_gpu" to
+    a median time in seconds (or None if skipped).
+    """
+    if kind == "boolean":
+        make_inputs = random_boolean_inputs
+        seq = functools.partial(boolean_ec, parallel=False)
+        par = functools.partial(boolean_ec, parallel=True)
+        bytes_per_elem = 1
+    elif kind == "prob":
+        make_inputs = random_prob_inputs
+        seq = functools.partial(prob_ec, parallel=False)
+        par = functools.partial(prob_ec, parallel=True)
+        bytes_per_elem = 4
+    else:
+        raise ValueError(kind)
+
+    def fits(N, C):
+        return max_bytes is None or N * C * C * bytes_per_elem * 2 <= max_bytes
+
+    # (algorithm label, device label, device, fn) for every available device.
+    configs = []
+    for dev_label, dev in (("cpu", _device("cpu")), ("gpu", _device("gpu"))):
+        if dev is None:
+            print(f"[info] no {dev_label} backend; skipping {dev_label} columns")
+            continue
+        configs.append(("seq", dev_label, dev, seq))
+        configs.append(("par", dev_label, dev, par))
+    col_keys = [f"{a}_{d}" for (a, d, _, _) in configs]
+
+    print(f"\n=== {kind} sweep (budget {budget}s/config) ===")
+    _print_header(col_keys)
+
+    rows = []
+    for C in C_values:
+        skipped = set()  # (algo, device) that blew the budget at this C
+        for N in N_values:
+            if not fits(N, C):
+                continue                        # too large to allocate; skip
+            inputs = make_inputs(N, C, seed)
+            row = {"N": N, "C": C}
+            for algo, dev_label, dev, fn in configs:
+                key = f"{algo}_{dev_label}"
+                if key in skipped:
+                    row[key] = None
+                    continue
+                dev_inputs = []
+                for arr in inputs:
+                    d = jax.device_put(arr, dev)
+                    d.block_until_ready()       # finish transfer BEFORE timing
+                    dev_inputs.append(d)
+                dt = _bench(fn, *dev_inputs, budget=budget)
+                if math.isinf(dt):
+                    skipped.add(key)            # skip larger N for this config
+                    row[key] = None
+                else:
+                    row[key] = dt
+            rows.append(row)
+            _print_row(row, col_keys)
+        print()
+    return rows
+
+# ===========================================================================
+# Determining effective parallel width P (Brent-model fit)
+# ===========================================================================
+
+def _fit_brent(N_values, T_values):
+    """Weighted least-squares fit of T(N) = a*N + b*log2(N) + c.
+
+    Relative-error weighting (w = 1/T) so points spanning orders of magnitude
+    all count; columns are rescaled for conditioning. Returns (a, b, c, max_rel).
+    """
+    N = np.asarray(N_values, dtype=float)
+    T = np.asarray(T_values, dtype=float)
+    X = np.column_stack([N, np.log2(N), np.ones_like(N)])
+    w = 1.0 / T
+    Xw, yw = X * w[:, None], T * w
+    scale = np.linalg.norm(Xw, axis=0)
+    scale[scale == 0] = 1.0
+    coef, *_ = np.linalg.lstsq(Xw / scale, yw, rcond=None)
+    a, b, c = coef / scale
+    pred = X @ np.array([a, b, c])
+    max_rel = float(np.max(np.abs(pred - T) / T))
+    return float(a), float(b), float(c), max_rel
+
+
+def _crossover(a, b):
+    """Solve a*N = b*log2(N) for N > 1 by geometric bisection.
+
+    None  -> throughput-bound even at the smallest N (no flat region).
+    inf   -> depth-bound throughout the tested decades (never saturates).
+    """
+    g = lambda N: a * N - b * np.log2(N)
+    lo, hi = 2.0, 1e12
+    if g(lo) > 0:
+        return None
+    if g(hi) < 0:
+        return math.inf
+    for _ in range(200):
+        mid = math.sqrt(lo * hi)
+        if g(mid) > 0:
+            hi = mid
+        else:
+            lo = mid
+    return math.sqrt(lo * hi)
+
+
+def _resolve_kind(kind):
+    """Map a kind string to (make_inputs, parallel_fn, bytes_per_element)."""
+    if kind == "boolean":
+        return random_boolean_inputs, functools.partial(boolean_ec, parallel=True), 1
+    if kind == "prob":
+        return random_prob_inputs, functools.partial(prob_ec, parallel=True), 4
+    raise ValueError(kind)
+
+
+def _sweep_and_fit(fn, make_inputs, bytes_per_elem, C, N_values, dev,
+                   budget, max_bytes, n_repeat, seed, record=None):
+    """One seeded N-sweep of the parallel scan, then a Brent fit.
+
+    Inputs are placed and synced before timing (transfer excluded). Returns a
+    dict with the fit (a, b, c, max_rel) and the sampled (Ns, Ts), or None if
+    fewer than 4 points were measured. If `record` is a list, (N, T) rows are
+    appended so a caller can print the per-N table.
+    """
+    Ns, Ts = [], []
+    for N in N_values:
+        if max_bytes is not None and N * C * C * bytes_per_elem * 2 > max_bytes:
+            continue
+        inputs = [jax.device_put(arr, dev) for arr in make_inputs(N, C, seed)]
+        for arr in inputs:
+            arr.block_until_ready()             # finish transfer before timing
+        t = _bench(fn, *inputs, budget=budget, n_repeat=n_repeat)
+        if not math.isfinite(t):
+            break
+        Ns.append(N)
+        Ts.append(t)
+        if record is not None:
+            record.append((N, t))
+    if len(Ns) < 4:
+        return None
+    a, b, c, max_rel = _fit_brent(Ns, Ts)
+    return {"a": a, "b": b, "c": c, "max_rel": max_rel, "Ns": Ns, "Ts": Ts}
+
+
+def _extract(fit):
+    """Turn a fit dict into (P, N*, throughput) or None if a<=0 or b<=0."""
+    a, b = fit["a"], fit["b"]
+    if not (a > 0 and b > 0):
+        print(f"a = {a}")
+        print(f"b = {b}")
+        return None
+    return {"P": 2 * b / a, "N_star": _crossover(a, b), "elems_per_s": 1.0 / a}
+
+
+def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
+                device_kind="gpu", max_bytes=18 * 2 ** 30, seed=0):
+    """Estimate the effective parallel width P of the parallel-scan kernel.
+
+    Times the parallel scan across N (fixed C), fits T(N) = a*N + b*log2(N) + c,
+    and reports:
+      * P_eff = 2b/a   -- effective combine-ops retired per depth step. For a
+                          memory-bound kernel this is an effective figure tied to
+                          bandwidth, NOT the literal core count.
+      * crossover N*   -- where a*N = b*log2(N). Below it the run is depth-bound
+                          (the log term wins; the doubled work is hidden); above
+                          it is throughput-bound (the GPU is out of spare lanes).
+      * throughput 1/a -- input elements per second in the saturated regime.
+
+    Sweep at a fixed small C and over a wide geometric N range that straddles the
+    expected knee. P_eff scales with C (work per time-step ~ C^2), so it is the
+    effective width for THIS kernel at THIS C, not a hardware constant.
+    """
+    dev = _device(device_kind)
+    if dev is None:
+        print(f"[determine_P] no {device_kind} backend available.")
+        return None
+    if N_values is None:
+        N_values = [2 ** k for k in range(10, 25)]
+
+    if kind == "boolean":
+        make_inputs = random_boolean_inputs
+        fn = functools.partial(boolean_ec, parallel=True)
+        bytes_per_elem = 1
+    elif kind == "prob":
+        make_inputs = random_prob_inputs
+        fn = functools.partial(prob_ec, parallel=True)
+        bytes_per_elem = 4
+    else:
+        raise ValueError(kind)
+
+    Ns, Ts = [], []
+    print(f"\n=== determine_P: {kind} parallel scan on {device_kind}, C={C} ===")
+    print(f"{'N':>12}{'T (ms)':>12}")
+    for N in N_values:
+        if max_bytes is not None and N * C * C * bytes_per_elem * 2 > max_bytes:
+            continue
+        inputs = [jax.device_put(arr, dev) for arr in make_inputs(N, C, seed)]
+        for arr in inputs:
+            arr.block_until_ready()             # finish transfer before timing
+        t = _bench(fn, *inputs, budget=budget)
+        if not math.isfinite(t):
+            break
+        Ns.append(N)
+        Ts.append(t)
+        print(f"{N:>12}{t * 1e3:>12.4f}")
+
+    if len(Ns) < 4:
+        print("[determine_P] not enough points to fit (need >= 4).")
+        return None
+
+    a, b, c, max_rel = _fit_brent(Ns, Ts)
+    print(f"\nfit  T(N) = {a:.3e}*N + {b:.3e}*log2(N) + {c:.3e}"
+          f"   (max relative error {max_rel:.1%})")
+
+    out = {"a": a, "b": b, "c": c, "max_rel_err": max_rel, "Ns": Ns, "Ts": Ts}
+    if a > 0 and b > 0:
+        P_eff = 2 * b / a
+        Nstar = _crossover(a, b)
+        thr = 1.0 / a
+        out.update({"P_eff": P_eff, "N_star": Nstar, "elems_per_s": thr})
+        print(f"effective P   = 2b/a = {P_eff:,.0f}")
+        if Nstar is None:
+            print("crossover N*  : below smallest N tested (throughput-bound throughout)")
+        elif math.isinf(Nstar):
+            print("crossover N*  : beyond tested range (depth-bound throughout)")
+        else:
+            print(f"crossover N*  = {Nstar:,.0f}   (depth-bound below, throughput-bound above)")
+        print(f"throughput    = {thr:,.0f} input elem/s "
+              f"(~{thr * bytes_per_elem / 1e9:.2f} GB/s of input; multiply by passes for total traffic)")
+    else:
+        print("[determine_P] fit gave non-positive a or b -- need a cleaner sweep "
+              "(wider N, more repeats, quieter machine).")
+    return out
+
+
+def _summary(label, values, scale=1.0, pcts=(10, 90)):
+    """Print median + percentile range + min/max for a list of values."""
+    v = np.asarray(values, dtype=float) / scale
+    lo, hi = np.percentile(v, pcts)
+    print(f"  {label:<16} median {np.median(v):.4g}   "
+          f"{pcts[0]}-{pcts[1]}% [{lo:.4g}, {hi:.4g}]   "
+          f"min {v.min():.4g}  max {v.max():.4g}")
+
+
+def determine_P_stats(kind="boolean", C=1, N_values=None, n_seeds=30,
+                      budget=TIME_BUDGET_S, device_kind="gpu",
+                      max_bytes=18 * 2 ** 30, n_repeat=10, pcts=(10, 90)):
+    """Estimate P over `n_seeds` independent seeded sweeps; report ranges.
+
+    Each seed changes only the random CONTENTS of the arrays. The scan's work is
+    data-independent (same shape => same operations), so the spread across seeds
+    reflects run-to-run timing jitter -- clocks, scheduling, dispatch -- which is
+    exactly the uncertainty error bars should capture. The reported range is the
+    REPRODUCIBILITY of the estimate; the systematic uncertainty from separating
+    the linear (a*N) and log (b*log2 N) terms is additional, and is reduced by a
+    wider N range (more leverage in each regime), not by more seeds.
+
+    Returns a dict of the raw per-seed P / N* / throughput lists.
+    """
+    dev = _device(device_kind)
+    if dev is None:
+        print(f"[determine_P_stats] no {device_kind} backend available.")
+        return None
+    if N_values is None:
+        N_values = [2 ** k for k in range(10, 29)]
+    make_inputs, fn, bpe = _resolve_kind(kind)
+
+    Ps, Nstars, thrs, maxrels = [], [], [], []
+    print(f"\n=== determine_P_stats: {kind} parallel scan on {device_kind}, "
+          f"C={C}, {n_seeds} seeds ===")
+    for s in range(n_seeds):
+        fit = _sweep_and_fit(fn, make_inputs, bpe, C, N_values, dev,
+                             budget, max_bytes, n_repeat, seed=s)
+        if fit is None:
+            print(f"  seed {s:>2}: too few points")
+            continue
+        maxrels.append(fit["max_rel"])
+        res = _extract(fit)
+        if res is None:
+            print(f"  seed {s:>2}: fit rejected (a or b <= 0)")
+            continue
+        Ps.append(res["P"])
+        thrs.append(res["elems_per_s"])
+        if res["N_star"] is not None and math.isfinite(res["N_star"]):
+            Nstars.append(res["N_star"])
+        print(f"  seed {s:>2}: P = {res['P']:,.0f}")
+
+    print(f"\nvalid fits: {len(Ps)}/{n_seeds}"
+          + (f"   (median max-rel-err {np.median(maxrels):.1%})" if maxrels else ""))
+    if len(Ps) < 2:
+        print("[determine_P_stats] too few valid fits to summarise -- widen N range "
+              "or raise n_repeat.")
+        return {"P": Ps, "N_star": Nstars, "throughput": thrs}
+
+    _summary("P_eff", Ps, pcts=pcts)
+    if Nstars:
+        _summary("N* (millions)", Nstars, scale=1e6, pcts=pcts)
+    _summary("throughput (Gel/s)", thrs, scale=1e9, pcts=pcts)
+    print(f"  (median throughput ~{np.median(thrs) * bpe / 1e9:.1f} GB/s of input)")
+    return {"P": Ps, "N_star": Nstars, "throughput": thrs, "n_valid": len(Ps)}
+
+
+# ===========================================================================
+# Correctness checks + demo driver
+# ===========================================================================
+
+def _correctness():
+    # Table 1 of the paper.
+    iota = jnp.array([1, 0, 0, 1, 0, 1, 0, 0], dtype=jnp.bool_)
+    tau = jnp.array([0, 0, 1, 0, 0, 0, 1, 0], dtype=jnp.bool_)
     expected = jnp.array([0, 1, 1, 0, 1, 1, 1, 0], dtype=jnp.bool_)
 
-    h_par = parallel_ec(iota_tbl, tau_tbl)
-    h_seq = sequential_ec(iota_tbl, tau_tbl)
+    h_par = boolean_ec(iota, tau, parallel=True)
+    h_seq = boolean_ec(iota, tau, parallel=False)
+    print("=== Boolean scalar (Table 1) ===")
+    print(f"  par == seq:       {bool(jnp.array_equal(h_par, h_seq))}")
+    print(f"  par == expected:  {bool(jnp.array_equal(h_par, expected))}")
 
-    print("=== Correctness check on paper example ===")
-    print(f"  iota[1:8]    = {iota_tbl.astype(int).tolist()}")
-    print(f"  tau[1:8]     = {tau_tbl.astype(int).tolist()}")
-    print(f"  h_par[1:8]   = {h_par.astype(int).tolist()}")
-    print(f"  h_seq[1:8]   = {h_seq.astype(int).tolist()}")
-    print(f"  expected     = {expected.astype(int).tolist()}")
-    print(f"  parallel matches sequential:    {bool(jnp.array_equal(h_par, h_seq))}")
-    print(f"  parallel matches ground truth:  {bool(jnp.array_equal(h_par, expected))}")
-    print()
+    # Same function, matrix shape: replicate Table 1 across a (N, C, C) tensor.
+    C = 4
+    iota_M = jnp.broadcast_to(iota[:, None, None], (8, C, C))
+    tau_M = jnp.broadcast_to(tau[:, None, None], (8, C, C))
+    exp_M = jnp.broadcast_to(expected[:, None, None], (8, C, C))
+    h_par_M = boolean_ec(iota_M, tau_M, parallel=True)
+    h_seq_M = boolean_ec(iota_M, tau_M, parallel=False)
+    print(f"=== Boolean matrix {C}x{C} (same function, replicated) ===")
+    print(f"  par == expected:  {bool(jnp.array_equal(h_par_M, exp_M))}")
+    print(f"  par == seq:       {bool(jnp.array_equal(h_par_M, h_seq_M))}")
 
-    # ----------------------------------------------------------------------
-    # Correctness check (N×N Boolean case): C independent copies of Table 1
-    # arranged as a (T, C, C) tensor. Result should equal Table 1's h
-    # broadcast across all CxC positions.
-    # ----------------------------------------------------------------------
-    C_test = 4
-    T = iota_tbl.shape[0]
-
-    iota_M = jnp.broadcast_to(iota_tbl[:, None, None], (T, C_test, C_test))
-    tau_M  = jnp.broadcast_to(tau_tbl [:, None, None], (T, C_test, C_test))
-    expected_M = jnp.broadcast_to(expected[:, None, None], (T, C_test, C_test))
-
-    h_par_M = parallel_ec_matrix(iota_M, tau_M)
-    h_seq_M = sequential_ec_matrix(iota_M, tau_M)
-
-    print(f"=== Correctness (matrix {C_test}x{C_test}, replicated running example) ===")
-    print(f"  par matches expected:   {bool(jnp.array_equal(h_par_M, expected_M))}")
-    print(f"  par matches sequential: {bool(jnp.array_equal(h_par_M, h_seq_M))}")
-    print()
-
-    # ----------------------------------------------------------------------
-    # Correctness check (probabilistic case). Two checks:
-    #  (a) Degenerate 0/1 limit: setting probabilities to the Boolean values of
-    #      Table 1 (with p_iota_nu_tau = p_iota * p_nu_tau, the deterministic
-    #      joint) must reproduce Table 1's h exactly.
-    #  (b) Random probabilities: parallel-scan must match the sequential
-    #      recurrence (eq. 15) up to floating-point reassociation error.
-    # ----------------------------------------------------------------------
-    p_iota_tbl        = iota_tbl.astype(_PROB_DTYPE)
-    p_nu_tau_tbl      = 1.0 - tau_tbl.astype(_PROB_DTYPE)
-    p_iota_nu_tau_tbl = p_iota_tbl * p_nu_tau_tbl
-
-    ph_par = parallel_ec_prob(p_iota_tbl, p_nu_tau_tbl, p_iota_nu_tau_tbl)
-    ph_seq = sequential_ec_prob(p_iota_tbl, p_nu_tau_tbl, p_iota_nu_tau_tbl)
-
-    print("=== Correctness (probabilistic scalar) ===")
-    print(f"  ph_par[1:8]  = {[round(float(x), 3) for x in ph_par]}")
-    print(f"  expected     = {expected.astype(int).tolist()}")
-    print(f"  par matches sequential:          {bool(jnp.allclose(ph_par, ph_seq, atol=1e-5))}")
-    print(f"  par matches ground truth (0/1):  {bool(jnp.allclose(ph_par, expected.astype(_PROB_DTYPE), atol=1e-5))}")
-
-    p_iota_r, p_nu_tau_r, p_iota_nu_tau_r = _random_inputs_prob(2 ** 14)
-    ph_par_r = parallel_ec_prob(p_iota_r, p_nu_tau_r, p_iota_nu_tau_r)
-    ph_seq_r = sequential_ec_prob(p_iota_r, p_nu_tau_r, p_iota_nu_tau_r)
-    print(f"  random par vs seq allclose:      {bool(jnp.allclose(ph_par_r, ph_seq_r, atol=1e-5, rtol=1e-4))}")
-    print(f"  random max abs diff:             {float(jnp.max(jnp.abs(ph_par_r - ph_seq_r))):.2e}")
-    print()
-
-    # Probabilistic matrix check: replicate Table 1 across a (T, C, C) tensor.
-    p_iota_M        = jnp.broadcast_to(p_iota_tbl[:, None, None],        (T, C_test, C_test))
-    p_nu_tau_M      = jnp.broadcast_to(p_nu_tau_tbl[:, None, None],      (T, C_test, C_test))
-    p_iota_nu_tau_M = jnp.broadcast_to(p_iota_nu_tau_tbl[:, None, None], (T, C_test, C_test))
-    expected_pM     = jnp.broadcast_to(expected.astype(_PROB_DTYPE)[:, None, None], (T, C_test, C_test))
-
-    ph_par_M = parallel_ec_prob_matrix(p_iota_M, p_nu_tau_M, p_iota_nu_tau_M)
-    ph_seq_M = sequential_ec_prob_matrix(p_iota_M, p_nu_tau_M, p_iota_nu_tau_M)
-
-    print(f"=== Correctness (probabilistic matrix {C_test}x{C_test}) ===")
-    print(f"  par matches expected:   {bool(jnp.allclose(ph_par_M, expected_pM, atol=1e-5))}")
-    print(f"  par matches sequential: {bool(jnp.allclose(ph_par_M, ph_seq_M, atol=1e-5))}")
+    # Probabilistic: (a) 0/1 limit reproduces Table 1, (b) random matches seq.
+    p_iota = iota.astype(_PROB_DTYPE)
+    p_nu_tau = 1.0 - tau.astype(_PROB_DTYPE)
+    p_int = p_iota * p_nu_tau
+    ph_par = prob_ec(p_iota, p_nu_tau, p_int, parallel=True)
+    print("=== Probabilistic scalar ===")
+    print(f"  0/1 limit == expected:  "
+          f"{bool(jnp.allclose(ph_par, expected.astype(_PROB_DTYPE), atol=1e-5))}")
+    pr = random_prob_inputs(2 ** 14)
+    diff = float(jnp.max(jnp.abs(prob_ec(*pr, parallel=True) - prob_ec(*pr, parallel=False))))
+    print(f"  random par vs seq max|diff|:  {diff:.2e}")
     print()
 
 
-    def bench_matrix_bool():
-        # ---------------------------------------------------------------
-        # Timing benchmark.
-        #
-        # Memory per timing: each (N, C, C) bool array is N * C^2 bytes,
-        # and the scan needs a few of them. Adjust the max N per C below
-        # for your hardware. The values here are conservative — feel free
-        # to push the upper bounds on a 24 GB GPU.
-        # ---------------------------------------------------------------
+if __name__ == "__main__":
+    print(f"JAX backend: {jax.default_backend()}, devices: {jax.devices()}\n")
+    #_correctness()
 
-        
-        benchmarks = [(2**i, [2**k for k in range(0,31-2*i,2)]) for i in range(0,15)]
+    # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
+    # N stepped by powers of two so the monotonic per-C skip wastes at most one
+    # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
+    # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-        #benchmarks = [(2**8, [2**4, 2**6, 2**8, 2**10, 2**12, 2**14])]
-        #benchmarks = [(2**10, [2**0, 2**2, 2**4, 2**6, 2**8, 2**10]), 
-        #             (2**12, [2**0, 2**2, 2**4, 2**6]),
-        #             (2**14, [2**0, 2**2])
-        #              ]
-        #benchmarks = [(2**14, [2**0, 2**2])]
+    C_values = [2**i for i in range(1,15)]
+    N_values = [2**i for i in range(10,33)]
 
-        print("Running the following benchmarks: ")
-        print()
-        pprint.pprint(benchmarks)
-        print()
-     
-        for C, N_values in benchmarks:
-            print(f"=== Timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
-            print(f"  {'N':>15}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'speedup':>10}")
-            print(f"  {'-'*15}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*10}")
-     
-            for N in N_values:
-                iota_N, tau_N = _random_inputs(N, C)
-     
-                iota_cpu = jax.device_put(iota_N, cpu)
-                tau_cpu  = jax.device_put(tau_N,  cpu)
-                iota_gpu = jax.device_put(iota_N, gpu)
-                tau_gpu  = jax.device_put(tau_N,  gpu)
-     
-                t_seq = _bench(sequential_ec_matrix, iota_cpu, tau_cpu)
-                t_par = _bench(parallel_ec_matrix,   iota_gpu, tau_gpu)
-                t_vmap = _bench(vmap_parallel_ec, iota_gpu, tau_gpu)
-     
-                speedup = f"{t_seq/t_par:.2f}x"
-                print(f" 2^{math.log2(N):>3}={N:>10} {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
-                      f"{speedup:>10}")
-            print()
+    run_sweep(
+        "prob",
+        C_values=C_values,
+        N_values=N_values,
+        budget=TIME_BUDGET_S,
+        max_bytes= 2 ** 31
+    )
 
-
-    def bench_matrix_prob():
-        # ---------------------------------------------------------------
-        # Probabilistic timing benchmark, mirroring bench_matrix_bool.
-        # Each (N, C, C) float32 array is 4 * N * C^2 bytes (4x the Boolean
-        # case), so reduce the upper bounds accordingly on smaller GPUs.
-        # ---------------------------------------------------------------
-        benchmarks = [(2**i, [2**k for k in range(0, 29 - 2*i, 2)]) for i in range(0, 13)]
-
-        print("Running the following probabilistic benchmarks: ")
-        print()
-        pprint.pprint(benchmarks)
-        print()
-
-        for C, N_values in benchmarks:
-            print(f"=== Prob timing benchmark, C={C} ({C*C} FVPs per time-point) ===")
-            print(f"  {'N':>15}  {'C':>10}  {'cpu seq (ms)':>14}  {'gpu par (ms)':>14} {'vmap par (ms)':>14} {'speedup':>10}")
-            print(f"  {'-'*15}  {'-'*10}  {'-'*14}  {'-'*14} {'-'*14} {'-'*10}")
-
-            for N in N_values:
-                pi_N, pnt_N, pin_N = _random_inputs_prob(N, C)
-
-                pi_cpu,  pnt_cpu,  pin_cpu  = (jax.device_put(x, cpu) for x in (pi_N, pnt_N, pin_N))
-                pi_gpu,  pnt_gpu,  pin_gpu  = (jax.device_put(x, gpu) for x in (pi_N, pnt_N, pin_N))
-
-                t_seq  = _bench(sequential_ec_prob_matrix, pi_cpu, pnt_cpu, pin_cpu)
-                t_par  = _bench(parallel_ec_prob_matrix,   pi_gpu, pnt_gpu, pin_gpu)
-                t_vmap = _bench(vmap_parallel_ec_prob,     pi_gpu, pnt_gpu, pin_gpu)
-
-                speedup = f"{t_seq/t_par:.2f}x"
-                print(f" 2^{math.log2(N):>3}={N:>10} {C:>10}  {t_seq*1e3:>14.3f}  {t_par*1e3:>14.3f} {t_vmap*1e3:>14.3f} "
-                      f"{speedup:>10}")
-            print()
-
-   
-    def bench_scalar_bool():
-        print("=== Timing benchmark ===")
-        print(f"  {'N':>15}  {'seq_cpu (ms)':>15} {'par_cpu (ms)':>15} {'par_gpu (ms)':>15} {'seq_cpu/par_gpu':>17}")
-        #print(f"  {'-'*15}  {'-'*12}  {'-'*12}  {'-'*10}")
-        #for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30)]:
-        for N in [2**k for k in (10, 12, 14, 16, 18, 20, 22, 24, 26)]:
-            iota_N, tau_N = _random_inputs(N)
-
-            iota_cpu = jax.device_put(iota_N, cpu)
-            tau_cpu = jax.device_put(tau_N, cpu)
-            iota_gpu = jax.device_put(iota_N, gpu)
-            tau_gpu = jax.device_put(tau_N, gpu)
-            t_seq_cpu = _bench(sequential_ec, iota_cpu, tau_cpu)
-            #t_seq_gpu = _bench(sequential_ec, iota_gpu, tau_gpu)
-            # t_seq_gpu = bench(sequential_ec, iota_gpu, tau_gpu)\n",
-            t_par_cpu = _bench(parallel_ec, iota_cpu, tau_cpu)
-            t_par_gpu = _bench(parallel_ec, iota_gpu, tau_gpu)
-            # Sanity check: outputs agree.
-            '''
-            assert jnp.array_equal(
-                sequential_ec(iota_N, tau_N), parallel_ec(iota_N, tau_N)
-            ), f"Mismatch at N={N}"
-            '''
-            print(
-                f"2^{math.log2(N):>3}={N:>10} {t_seq_cpu*1e3:>14.3f}  {t_par_cpu*1e3:>14.3f} {t_par_gpu*1e3:>14.3f} {f'{t_seq_cpu/t_par_gpu:.2f}x':>17}"
-            )
-
-            # print(
-            #    f"  2^{math.log2(N):>3}={N:>10}  {t_seq*1e3:>12.3f}  {t_par*1e3:>12.3f}  "
-            #    f"{t_seq/t_par:>10.2f}x"
-            # )
-
-    bench_matrix_bool() 
-    #bench_matrix_prob()
+    # Estimate the GPU's effective parallel width P for the Boolean parallel scan.
+    # Wide, fine N sweep at small C so the depth-bound -> throughput-bound knee is
+    # well sampled. Run a couple of C values; P_eff scales with C^2.
+    #determine_P("boolean", C=1, N_values=[2 ** k for k in range(10, 27)], device_kind="gpu", budget=TIME_BUDGET_S)
+    '''  
+    determine_P_stats(
+        "boolean",
+        C=1,
+        N_values=[2 ** k for k in range(10, 28)],
+        n_seeds=100,
+        n_repeat=50,
+        budget=TIME_BUDGET_S,
+        max_bytes=18 * 2 ** 30,
+    )
+    '''
