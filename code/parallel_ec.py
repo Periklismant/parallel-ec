@@ -12,7 +12,8 @@ Two axes of variation, and nothing else:
 
   * Semiring
       BOOL : ({0,1}, AND, OR)   -- the deterministic inertia axiom (rules 5-6)
-      PROB : (R,     *,   +)    -- the probabilistic inertia axiom (eq. 15)
+      PROB_NOLOG : (R,     *,   +)    -- the probabilistic inertia axiom (eq. 15)
+      PROB  : (R,  +, logaddexp) -- the probabilistic axiom in log space
   * Algorithm
       parallel=False : sequential reference (lax.scan)
       parallel=True  : parallel-scan       (lax.associative_scan)
@@ -56,7 +57,8 @@ class Semiring(NamedTuple):
 
 
 BOOL = Semiring(mult=jnp.logical_and, add=jnp.logical_or)
-PROB = Semiring(mult=jnp.multiply, add=jnp.add)
+PROB_NOLOG = Semiring(mult=jnp.multiply, add=jnp.add)
+PROB = Semiring(mult=jnp.add, add=jnp.logaddexp)
 
 
 def _compose(sr: Semiring) -> Callable:
@@ -111,7 +113,7 @@ def _boolean(iota, tau, h0, iota0, tau0, parallel):
     return _inertia(a, b, h0, BOOL, parallel)
 
 
-def _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+def _prob_nolog(p_iota, p_nu_tau, p_iota_nu_tau,
           ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel):
     p_iota = jnp.asarray(p_iota, _PROB_DTYPE)
     p_nu_tau = jnp.asarray(p_nu_tau, _PROB_DTYPE)
@@ -119,7 +121,28 @@ def _prob(p_iota, p_nu_tau, p_iota_nu_tau,
     a = _shift(p_nu_tau, p_nu_tau0) - _shift(p_iota_nu_tau, p_iota_nu_tau0)
     b = _shift(p_iota, p_iota0)
     ph0 = jnp.broadcast_to(jnp.asarray(ph0, _PROB_DTYPE), p_iota.shape[1:])
-    return _inertia(a, b, ph0, PROB, parallel)
+    return _inertia(a, b, ph0, PROB_NOLOG, parallel)
+
+
+def _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+             ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel):
+    """Probabilistic inertia in log space. Same LINEAR inputs as _prob.
+
+    The per-step parameters a, b are single-step probabilities in [0, 1]; we form
+    them in linear space -- the subtraction p_nu_tau - p_iota_nu_tau is the one
+    operation with no native log-semiring analogue -- and only then move to log
+    space. The long product the scan accumulates (and that would underflow in
+    linear float) therefore never leaves the log domain. Output is log(ph).
+    """
+    p_iota = jnp.asarray(p_iota, _PROB_DTYPE)
+    p_nu_tau = jnp.asarray(p_nu_tau, _PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, _PROB_DTYPE)
+    a = _shift(p_nu_tau, p_nu_tau0) - _shift(p_iota_nu_tau, p_iota_nu_tau0)
+    b = _shift(p_iota, p_iota0)
+    la = jnp.log(jnp.maximum(a, 0.0))   # clamp float noise below 0 -> log = -inf
+    lb = jnp.log(b)
+    lph0 = jnp.broadcast_to(jnp.log(jnp.asarray(ph0, _PROB_DTYPE)), p_iota.shape[1:])
+    return _inertia(la, lb, lph0, PROB, parallel)
 
 
 # ===========================================================================
@@ -134,11 +157,25 @@ def boolean_ec(iota, tau, *, h0=False, iota0=False, tau0=False, parallel=True):
 
 
 @functools.partial(jax.jit, static_argnames=("parallel",))
-def prob_ec(p_iota, p_nu_tau, p_iota_nu_tau, *,
+def prob_nolog_ec(p_iota, p_nu_tau, p_iota_nu_tau, *,
             ph0=0.0, p_iota0=0.0, p_nu_tau0=1.0, p_iota_nu_tau0=0.0, parallel=True):
     """Probabilistic inertia (eq. 15). Float arrays, shape (N, ...). Returns ph."""
-    return _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+    return _prob_nolog(p_iota, p_nu_tau, p_iota_nu_tau,
                  ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel)
+
+
+@functools.partial(jax.jit, static_argnames=("parallel",))
+def prob_ec(p_iota, p_nu_tau, p_iota_nu_tau, *,
+               ph0=0.0, p_iota0=0.0, p_nu_tau0=1.0, p_iota_nu_tau0=0.0, parallel=True):
+    """Probabilistic inertia (eq. 15) computed in the PROB semiring.
+
+    Takes the SAME linear-probability inputs as prob_ec and returns log(ph), so
+    the scan's cumulative products never underflow. Recover ph with jnp.exp
+    (which may itself underflow for genuinely tiny probabilities -- that is the
+    point: log space keeps the information that exp / linear space would lose).
+    """
+    return _prob(p_iota, p_nu_tau, p_iota_nu_tau,
+                    ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel)
 
 
 # ===========================================================================
@@ -236,7 +273,7 @@ def _print_row(row, col_keys):
 def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, seed=0):
     """Sweep all available {CPU, GPU} x {sequential, parallel} configurations.
 
-    kind:      "boolean" or "prob".
+    kind:      "boolean", "prob_nolog", or "prob".
     budget:    per-configuration time cap in seconds (see _bench); larger N at the
                same C are skipped once a configuration exceeds it.
     max_bytes: if set, (N, C) pairs whose arrays would not fit are skipped before
@@ -252,6 +289,11 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
         seq = functools.partial(boolean_ec, parallel=False)
         par = functools.partial(boolean_ec, parallel=True)
         bytes_per_elem = 1
+    elif kind == "prob_nolog":
+        make_inputs = random_prob_inputs
+        seq = functools.partial(prob_nolog_ec, parallel=False)
+        par = functools.partial(prob_nolog_ec, parallel=True)
+        bytes_per_elem = 4
     elif kind == "prob":
         make_inputs = random_prob_inputs
         seq = functools.partial(prob_ec, parallel=False)
@@ -354,6 +396,8 @@ def _resolve_kind(kind):
     """Map a kind string to (make_inputs, parallel_fn, bytes_per_element)."""
     if kind == "boolean":
         return random_boolean_inputs, functools.partial(boolean_ec, parallel=True), 1
+    if kind == "prob_nolog":
+        return random_prob_inputs, functools.partial(prob_nolog_ec, parallel=True), 4
     if kind == "prob":
         return random_prob_inputs, functools.partial(prob_ec, parallel=True), 4
     raise ValueError(kind)
@@ -427,6 +471,10 @@ def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
         make_inputs = random_boolean_inputs
         fn = functools.partial(boolean_ec, parallel=True)
         bytes_per_elem = 1
+    elif kind == "prob_nolog":
+        make_inputs = random_prob_inputs
+        fn = functools.partial(prob_nolog_ec, parallel=True)
+        bytes_per_elem = 4
     elif kind == "prob":
         make_inputs = random_prob_inputs
         fn = functools.partial(prob_ec, parallel=True)
@@ -577,26 +625,69 @@ def _correctness():
     p_iota = iota.astype(_PROB_DTYPE)
     p_nu_tau = 1.0 - tau.astype(_PROB_DTYPE)
     p_int = p_iota * p_nu_tau
-    ph_par = prob_ec(p_iota, p_nu_tau, p_int, parallel=True)
+    ph_par = prob_nolog_ec(p_iota, p_nu_tau, p_int, parallel=True)
     print("=== Probabilistic scalar ===")
     print(f"  0/1 limit == expected:  "
           f"{bool(jnp.allclose(ph_par, expected.astype(_PROB_DTYPE), atol=1e-5))}")
     pr = random_prob_inputs(2 ** 14)
     diff = float(jnp.max(jnp.abs(prob_ec(*pr, parallel=True) - prob_ec(*pr, parallel=False))))
     print(f"  random par vs seq max|diff|:  {diff:.2e}")
+
+    # Log-probabilistic: exp(log result) reproduces the linear result, and the
+    # parallel and sequential log scans agree. allclose treats matching -inf
+    # (the log of a zero probability) as equal, so it is the right comparison in
+    # log space, where ph[0] = log(0) = -inf for the default p_iota0 = 0.
+    lph_par = prob_ec(p_iota, p_nu_tau, p_int, parallel=True)
+    lpr_par = prob_ec(*pr, parallel=True)
+    lpr_seq = prob_ec(*pr, parallel=False)
+    print("=== Log-probabilistic scalar ===")
+    print(f"  exp(log) 0/1 == expected:   "
+          f"{bool(jnp.allclose(jnp.exp(lph_par), expected.astype(_PROB_DTYPE), atol=1e-5))}")
+    print(f"  log par allclose log seq:   "
+          f"{bool(jnp.allclose(lpr_par, lpr_seq, atol=1e-4, rtol=1e-4))}")
+    print(f"  exp(log) vs linear prob max|diff|:  "
+          f"{float(jnp.max(jnp.abs(jnp.exp(lpr_par) - prob_ec(*pr, parallel=True)))):.2e}")
+    print()
+
+
+def _underflow_demo():
+    """Show the dynamic-range win on a pure-persistence fluent (b == 0).
+
+    A fluent is initiated once (at t=0, via ph0=1) and then NEITHER initiated nor
+    terminated: ph[t] = (prod a) collapses geometrically. In linear float32 the
+    product floors to exactly 0; in log space it keeps decaying linearly.
+    """
+    N = 200_000
+    a_val = 0.9
+    # p_iota = 0 everywhere (b == 0); p_nu_tau = a_val, p_iota_nu_tau = 0 => a = a_val.
+    p_iota = jnp.zeros((N,), _PROB_DTYPE)
+    p_nu_tau = jnp.full((N,), a_val, _PROB_DTYPE)
+    p_int = jnp.zeros((N,), _PROB_DTYPE)
+
+    ph = prob_nolog_ec(p_iota, p_nu_tau, p_int, ph0=1.0, parallel=True)
+    lph = prob_ec(p_iota, p_nu_tau, p_int, ph0=1.0, parallel=True)
+
+    n_zero = int(jnp.sum(ph == 0.0))
+    true_log = float((N) * math.log(a_val))     # log of a_val ** N at the last step
+    print("=== Underflow demo (b == 0, a = 0.9, N = 200000) ===")
+    print(f"  linear: first underflow-to-0 step ~ {int(jnp.argmax(ph == 0.0))}, "
+          f"{n_zero} of {N} steps are exactly 0")
+    print(f"  log:    last value = {float(lph[-1]):.3f}  (exact a^N -> {true_log:.3f})")
+    print(f"  linear last value = {float(ph[-1]):.3e}  (information lost)")
     print()
 
 
 if __name__ == "__main__":
     print(f"JAX backend: {jax.default_backend()}, devices: {jax.devices()}\n")
     #_correctness()
+    #_underflow_demo()
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(1,15)]
+    C_values = [2**i for i in range(0,15)]
     N_values = [2**i for i in range(10,33)]
 
     run_sweep(

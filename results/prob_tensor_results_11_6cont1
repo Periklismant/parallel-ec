@@ -1,7 +1,0 @@
-JAX backend: gpu, devices: [CudaDevice(id=0)]
-
-
-=== prob sweep (budget 10.0s/config) ===
-           N     C       seq_cpu       par_cpu       seq_gpu       par_gpu   speedup
-------------------------------------------------------------------------------------
-
