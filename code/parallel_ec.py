@@ -219,8 +219,20 @@ def _device(kind):
         return None
 
 
+class Timing(NamedTuple):
+    """One benchmark result: the mean per-call time and the sample standard
+    deviation of the timed runs, both in seconds. An over-budget / skipped
+    configuration is represented by Timing(math.inf, math.inf)."""
+    mean: float
+    std: float
+
+
 def _bench(fn, *args, n_warmup=5, n_repeat=30, budget=TIME_BUDGET_S):
-    """Median wall-clock seconds per call. Returns math.inf if `budget` is exceeded.
+    """Median wall-clock seconds per call, plus the sample std of the timed runs.
+
+    Returns a Timing(mean, std). Both fields are math.inf when `budget` is
+    exceeded, so callers can keep gating on isinf(result.mean) exactly as
+    before; the std now travels alongside the mean everywhere the time is used.
 
     The inputs in *args are expected to be already device-resident, so transfer
     is NOT timed. block_until_ready() forces JAX's async dispatch to complete;
@@ -237,7 +249,7 @@ def _bench(fn, *args, n_warmup=5, n_repeat=30, budget=TIME_BUDGET_S):
     t0 = time.perf_counter()
     fn(*args).block_until_ready()                      # gate: one compiled execution
     if budget is not None and (time.perf_counter() - t0) > budget:
-        return math.inf
+        return Timing(math.inf, math.inf)
 
     for _ in range(n_warmup):
         fn(*args).block_until_ready()
@@ -247,25 +259,38 @@ def _bench(fn, *args, n_warmup=5, n_repeat=30, budget=TIME_BUDGET_S):
         t0 = time.perf_counter()
         fn(*args).block_until_ready()
         times.append(time.perf_counter() - t0)
-    times.sort()
-    return times[len(times) // 2]
+    times = np.sort(np.asarray(times, dtype=float))
+    #median = float(times[len(times) // 2])
+    mean = sum(times)/len(times)
+    std = float(times.std(ddof=1)) if times.size > 1 else 0.0  # sample std (ddof=1)
+    return Timing(mean, std)
 
 
-def _ms(x):
-    return "  --  " if (x is None or math.isinf(x)) else f"{x * 1e3:.3f}"
+# Width of each timing column; wide enough for the "mean ± std" cells below.
+_COL_W = 24
+
+
+def _ms(t):
+    """Format a Timing (or None) as 'mean ± std' in milliseconds."""
+    if t is None or math.isinf(t.mean):
+        return "  --  "
+    return f"{t.mean * 1e3:.3f} ± {t.std * 1e3:.3f}"
 
 
 def _print_header(col_keys):
-    cols = "".join(f"{k:>14}" for k in col_keys)
+    cols = "".join(f"{k:>{_COL_W}}" for k in col_keys)
     print(f"{'N':>12}{'C':>6}{cols}{'speedup':>10}")
-    print("-" * (12 + 6 + 14 * len(col_keys) + 10))
+    print("-" * (12 + 6 + _COL_W * len(col_keys) + 10))
+    #print("(each cell = mean ± sample std, in ms, over n_repeat timed runs)")
 
 
 def _print_row(row, col_keys):
-    cells = "".join(f"{_ms(row[k]):>14}" for k in col_keys)
-    # Speedup = best sequential / best parallel, when both are available.
-    seqs = [row[k] for k in col_keys if k.startswith("seq") and isinstance(row[k], float) and math.isfinite(row[k])]
-    pars = [row[k] for k in col_keys if k.startswith("par") and isinstance(row[k], float) and math.isfinite(row[k])]
+    cells = "".join(f"{_ms(row[k]):>{_COL_W}}" for k in col_keys)
+    # Speedup = best sequential / best parallel (by mean), when both exist.
+    seqs = [row[k].mean for k in col_keys
+            if k.startswith("seq") and isinstance(row[k], Timing) and math.isfinite(row[k].mean)]
+    pars = [row[k].mean for k in col_keys
+            if k.startswith("par") and isinstance(row[k], Timing) and math.isfinite(row[k].mean)]
     speed = f"{min(seqs) / min(pars):.1f}x" if seqs and pars else "--"
     print(f"{row['N']:>12}{row['C']:>6}{cells}{speed:>10}")
 
@@ -282,7 +307,7 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
                hence the conservative x8 factor below.
 
     Returns the list of result rows; each row maps a column key like "seq_gpu" to
-    a median time in seconds (or None if skipped).
+    a mean time in seconds (or None if skipped).
     """
     if kind == "boolean":
         make_inputs = random_boolean_inputs
@@ -337,11 +362,11 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
                     d.block_until_ready()       # finish transfer BEFORE timing
                     dev_inputs.append(d)
                 dt = _bench(fn, *dev_inputs, budget=budget)
-                if math.isinf(dt):
+                if math.isinf(dt.mean):
                     skipped.add(key)            # skip larger N for this config
                     row[key] = None
                 else:
-                    row[key] = dt
+                    row[key] = dt               # Timing(mean, std)
             rows.append(row)
             _print_row(row, col_keys)
         print()
@@ -408,11 +433,12 @@ def _sweep_and_fit(fn, make_inputs, bytes_per_elem, C, N_values, dev,
     """One seeded N-sweep of the parallel scan, then a Brent fit.
 
     Inputs are placed and synced before timing (transfer excluded). Returns a
-    dict with the fit (a, b, c, max_rel) and the sampled (Ns, Ts), or None if
-    fewer than 4 points were measured. If `record` is a list, (N, T) rows are
-    appended so a caller can print the per-N table.
+    dict with the fit (a, b, c, max_rel), the sampled (Ns, Ts) and the matching
+    per-N timing stds (Ss), or None if fewer than 4 points were measured. The
+    fit uses the mean times (Ts); Ss carries the spread for reporting. If
+    `record` is a list, (N, mean, std) rows are appended for the per-N table.
     """
-    Ns, Ts = [], []
+    Ns, Ts, Ss = [], [], []
     for N in N_values:
         if max_bytes is not None and N * C * C * bytes_per_elem * 2 > max_bytes:
             continue
@@ -420,16 +446,17 @@ def _sweep_and_fit(fn, make_inputs, bytes_per_elem, C, N_values, dev,
         for arr in inputs:
             arr.block_until_ready()             # finish transfer before timing
         t = _bench(fn, *inputs, budget=budget, n_repeat=n_repeat)
-        if not math.isfinite(t):
+        if not math.isfinite(t.mean):
             break
         Ns.append(N)
-        Ts.append(t)
+        Ts.append(t.mean)
+        Ss.append(t.std)
         if record is not None:
-            record.append((N, t))
+            record.append((N, t.mean, t.std))
     if len(Ns) < 4:
         return None
     a, b, c, max_rel = _fit_brent(Ns, Ts)
-    return {"a": a, "b": b, "c": c, "max_rel": max_rel, "Ns": Ns, "Ts": Ts}
+    return {"a": a, "b": b, "c": c, "max_rel": max_rel, "Ns": Ns, "Ts": Ts, "Ss": Ss}
 
 
 def _extract(fit):
@@ -482,9 +509,9 @@ def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
     else:
         raise ValueError(kind)
 
-    Ns, Ts = [], []
+    Ns, Ts, Ss = [], [], []
     print(f"\n=== determine_P: {kind} parallel scan on {device_kind}, C={C} ===")
-    print(f"{'N':>12}{'T (ms)':>12}")
+    print(f"{'N':>12}{'T (ms)':>16}{'std (ms)':>14}")
     for N in N_values:
         if max_bytes is not None and N * C * C * bytes_per_elem * 2 > max_bytes:
             continue
@@ -492,11 +519,12 @@ def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
         for arr in inputs:
             arr.block_until_ready()             # finish transfer before timing
         t = _bench(fn, *inputs, budget=budget)
-        if not math.isfinite(t):
+        if not math.isfinite(t.mean):
             break
         Ns.append(N)
-        Ts.append(t)
-        print(f"{N:>12}{t * 1e3:>12.4f}")
+        Ts.append(t.mean)
+        Ss.append(t.std)
+        print(f"{N:>12}{t.mean * 1e3:>16.4f}{t.std * 1e3:>14.4f}")
 
     if len(Ns) < 4:
         print("[determine_P] not enough points to fit (need >= 4).")
@@ -506,7 +534,7 @@ def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
     print(f"\nfit  T(N) = {a:.3e}*N + {b:.3e}*log2(N) + {c:.3e}"
           f"   (max relative error {max_rel:.1%})")
 
-    out = {"a": a, "b": b, "c": c, "max_rel_err": max_rel, "Ns": Ns, "Ts": Ts}
+    out = {"a": a, "b": b, "c": c, "max_rel_err": max_rel, "Ns": Ns, "Ts": Ts, "Ss": Ss}
     if a > 0 and b > 0:
         P_eff = 2 * b / a
         Nstar = _crossover(a, b)
@@ -528,10 +556,10 @@ def determine_P(kind="boolean", C=1, N_values=None, budget=TIME_BUDGET_S,
 
 
 def _summary(label, values, scale=1.0, pcts=(10, 90)):
-    """Print median + percentile range + min/max for a list of values."""
+    """Print mean + percentile range + min/max for a list of values."""
     v = np.asarray(values, dtype=float) / scale
     lo, hi = np.percentile(v, pcts)
-    print(f"  {label:<16} median {np.median(v):.4g}   "
+    print(f"  {label:<16} mean {np.mean(v):.4g}   "
           f"{pcts[0]}-{pcts[1]}% [{lo:.4g}, {hi:.4g}]   "
           f"min {v.min():.4g}  max {v.max():.4g}")
 
@@ -580,7 +608,7 @@ def determine_P_stats(kind="boolean", C=1, N_values=None, n_seeds=30,
         print(f"  seed {s:>2}: P = {res['P']:,.0f}")
 
     print(f"\nvalid fits: {len(Ps)}/{n_seeds}"
-          + (f"   (median max-rel-err {np.median(maxrels):.1%})" if maxrels else ""))
+          + (f"   (mean max-rel-err {np.mean(maxrels):.1%})" if maxrels else ""))
     if len(Ps) < 2:
         print("[determine_P_stats] too few valid fits to summarise -- widen N range "
               "or raise n_repeat.")
@@ -590,7 +618,7 @@ def determine_P_stats(kind="boolean", C=1, N_values=None, n_seeds=30,
     if Nstars:
         _summary("N* (millions)", Nstars, scale=1e6, pcts=pcts)
     _summary("throughput (Gel/s)", thrs, scale=1e9, pcts=pcts)
-    print(f"  (median throughput ~{np.median(thrs) * bpe / 1e9:.1f} GB/s of input)")
+    print(f"  (mean throughput ~{np.mean(thrs) * bpe / 1e9:.1f} GB/s of input)")
     return {"P": Ps, "N_star": Nstars, "throughput": thrs, "n_valid": len(Ps)}
 
 
