@@ -81,3 +81,41 @@ def _underflow_demo():
     print(f"  linear last value = {float(ph[-1]):.3e}  (information lost)")
     print()
 
+
+def _tensorec_correctness(C=8, N=64):
+    """Check the Tensor-EC holdsAt against the parallel scan on the same inputs.
+
+    On well-formed interval data (random_interval_inputs) the two MUST agree
+    cell-for-cell -- they are the same EC inertia computed two different ways. On
+    independent Bernoulli data they are EXPECTED to differ wherever an initiation
+    falls inside an already-open interval (the recurrence treats it as a no-op;
+    the interval walk handles it differently). That divergence is precisely why
+    the sweep feeds well-formed data whenever Tensor-EC participates.
+    """
+    if not tensorec_available():
+        hint = f"  ({_TENSOR_EC_IMPORT_ERROR})" if _TENSOR_EC_IMPORT_ERROR else ""
+        print("=== Tensor-EC agreement ===")
+        print("  Tensor-EC not found; set TENSOR_EC_DIR to its directory to enable "
+              "the comparison." + hint + "\n")
+        return
+
+    print("=== Tensor-EC vs parallel-scan holdsAt agreement ===")
+    ok_all = True
+    for s in range(3):
+        iota, tau = random_interval_inputs(N, C, seed=s)
+        h = np.asarray(boolean_ec(iota, tau, parallel=True)).reshape(N, C * C).T.astype(bool)
+        g = tensorec_holdsAt(iota, tau)
+        match = bool(np.array_equal(h, g))
+        ok_all &= match
+        print(f"  well-formed intervals, seed {s}: identical = {match}")
+    print(f"  -> {'PASS' if ok_all else 'FAIL'}: on valid EC input the scan and "
+          f"Tensor-EC produce the same holdsAt tensor")
+
+    iota, tau = random_boolean_inputs(N, C, seed=0, p=0.1)
+    h = np.asarray(boolean_ec(iota, tau, parallel=True)).reshape(N, C * C).T.astype(bool)
+    g = tensorec_holdsAt(iota, tau)
+    nmis = int(np.sum(h != g))
+    print(f"  independent Bernoulli p=0.1: {nmis}/{h.size} cells differ "
+          f"(overlapping intervals -- the two define holdsAt differently there)")
+    print()
+
