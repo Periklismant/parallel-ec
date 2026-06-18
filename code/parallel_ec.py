@@ -250,6 +250,72 @@ def random_interval_inputs(N, C=1, seed=0, p=0.1, density=1.0):
     tau = term_rt.T.reshape(N, C, C)
     return jnp.asarray(iota), jnp.asarray(tau)
 
+
+def random_prob_interval_inputs(N, C=1, seed=0, p=0.1, density=1.0, p_lo=0.1, p_hi=0.4):
+    """Well-formed random *probabilistic* EC input: sparse probabilistic
+    initiation/termination events, returned as the SAME (p_iota, p_nu_tau,
+    p_iota_nu_tau) triple of (N, C, C) float arrays that random_prob_inputs
+    returns -- the probabilistic analogue of random_interval_inputs.
+
+    Why a dedicated probabilistic generator. On these inputs the probabilistic
+    scans (prob_nolog_ec / prob_ec) and the Tensor-pEC sparse solve compute the
+    IDENTICAL holdsAt probability tensor, because all three evaluate the same
+    single-step recurrence h[t] = a[t-1] h[t-1] + b[t-1] with a = P(neither
+    initiated nor terminated), b = P(initiated), h0 = 0. Two properties make the
+    two methods coincide cell-for-cell:
+      * Events are confined to t in [1, N-2] (t=0 and t=N-1 left event-free).
+        Tensor-pEC flattens every FVP timeline into one vector and uses termAtQt
+        to force the last column broken; with the boundaries free that forcing
+        only decouples the FVP rows -- which is exactly how the scans treat each
+        FVP as an independent timeline.
+      * Initiation and termination events never co-occur in the same cell (they
+        sit on disjoint time points), so the joint P(init and not-term) is
+        pinned: it equals p_iota at an init cell (termination impossible there)
+        and 0 at a termination cell, which is what np.minimum(p_iota, p_nu_tau)
+        returns. a then stays in [1 - p_hi, 1] and b in {0} U [p_lo, p_hi].
+
+    p sets the event rate (expected probabilistic interval pairs per active row
+    ~ p*(N-2)/2); density in [0, 1] is the fraction of the C*C FVP rows carrying
+    any events; [p_lo, p_hi] is the per-event probability range. As with the
+    Boolean generator the scans are data-independent (dense (N, C, C), identical
+    ops regardless of contents), so none of these change their timing -- they
+    only scale the Tensor-pEC input (its nonzero count); the solve itself is a
+    dense bidiagonal spsolve of size C**2 * N either way.
+    """
+    if N < 4:
+        raise ValueError("random_prob_interval_inputs needs N >= 4")
+    rng = np.random.default_rng(seed)
+    n_rows = C * C
+    p_iota_rt = np.zeros((n_rows, N))             # (C^2, N): row = flattened FVP, col = time
+    p_tau_rt = np.zeros((n_rows, N))
+
+    n_active = min(n_rows, max(1, int(round(density * n_rows))))
+    active = rng.choice(n_rows, size=n_active, replace=False)
+    candidates = np.arange(1, N - 1)              # leave t=0 and t=N-1 free, as the harness does
+    n_int = max(1, int(round(p * (N - 2) / 2.0)))
+    for r in active:
+        npts = min(2 * n_int, candidates.size)
+        npts -= npts % 2                          # even count: init points pair with term points
+        if npts < 2:
+            continue
+        pts = np.sort(rng.choice(candidates, size=npts, replace=False))
+        init_pts, term_pts = pts[0::2], pts[1::2]
+        p_iota_rt[int(r), init_pts] = rng.uniform(p_lo, p_hi, size=init_pts.size)  # initiations
+        p_tau_rt[int(r), term_pts] = rng.uniform(p_lo, p_hi, size=term_pts.size)   # terminations
+
+    p_nu_tau_rt = 1.0 - p_tau_rt
+    # init/term disjoint per cell -> this realises the semantically exact joint:
+    # = p_iota at init cells (p_tau=0), = 0 at term cells (p_iota=0), = 0 elsewhere.
+    p_iota_nu_tau_rt = np.minimum(p_iota_rt, p_nu_tau_rt)
+
+    # (C^2, N) row=FVP, col=time -> (N, C, C). The C-order reshape sends row
+    # i*C + j to FVP (i, j), matching Tensor-pEC's en_pos convention and the
+    # (N, C, C) layout the scans use; _to_tpec_sparse is the exact inverse.
+    p_iota = p_iota_rt.T.reshape(N, C, C)
+    p_nu_tau = p_nu_tau_rt.T.reshape(N, C, C)
+    p_iota_nu_tau = p_iota_nu_tau_rt.T.reshape(N, C, C)
+    return jnp.asarray(p_iota), jnp.asarray(p_nu_tau), jnp.asarray(p_iota_nu_tau)
+
 # ===========================================================================
 # Tensor-EC bridge
 # ===========================================================================
@@ -269,6 +335,8 @@ import sys as _sys
 
 _TEC_FLUENT = ("moving", "true")   # arbitrary stand-in for f(X, Y) = v; only the shape matters
 _TENSOR_EC_IMPORT_ERROR = None
+
+LINEAR_FLAG_TENSOREC = False
 
 
 def _locate_tensor_ec():
@@ -322,7 +390,7 @@ def _tec_prepare(C, N):
     so it stays light even for large C, N. Cached on (C, N), so repeated calls at
     the same size are free.
     """
-    _BH.ensure_prepared(C, N, clock=1, linear=True)
+    _BH.ensure_prepared(C, N, clock=1, linear=LINEAR_FLAG_TENSOREC)
 
 
 def _to_tec_sparse(arr_NCC):
@@ -356,7 +424,7 @@ def _tec_make_runner(iota_NCC, tau_NCC, C, N):
     def run():
         f.intervals = {}
         f.open_interval = None
-        f.__holdsAtMatrix__(init, term, False)     # default ("inertia") path
+        f.__holdsAtMatrix__(init, term, LINEAR_FLAG_TENSOREC)     # default ("inertia") path
         return f.matrix
 
     return run, f
@@ -372,6 +440,237 @@ def tensorec_holdsAt(iota_NCC, tau_NCC):
     _SF.instances.pop(_TEC_FLUENT, None)
     return out
 
+
+# ===========================================================================
+# Tensor-pEC bridge (probabilistic)
+# ===========================================================================
+# Optional. The probabilistic analogue of the Tensor-EC bridge above: it times
+# the holdsAt-tensor computation of the *probabilistic* Tensor-pEC framework
+# (its src.processSimpleFluents.SimpleFluent.__holdsAtMatrix__, the linear /
+# sparse-triangular-solve path) alongside the JAX probabilistic scans, on the
+# *same* inputs. Tensor-pEC solves the probabilistic inertia (eq. 15) in LINEAR
+# probability space via a bidiagonal spsolve, so its natural counterparts are
+# prob_nolog_ec (same space) and prob_ec (same axiom, log space); both JAX
+# kernels evaluate the identical single-step recurrence
+#     h[t] = a[t-1] * h[t-1] + b[t-1],  a = P(neither init nor term), b = P(init),
+# and so does the Tensor-pEC solve (see _tpec_make_runner for the matrix_B /
+# matrix_C derivation). Like Tensor-EC it is a scipy-sparse single-threaded CPU
+# method, so its column is always CPU regardless of the JAX backend.
+#
+# Discovery mirrors Tensor-EC: set TENSOR_PEC_DIR to the Tensor-pEC directory,
+# or place that directory next to this file (or its parent) as "Tensor-pEC".
+#
+# Coexistence: Tensor-EC and Tensor-pEC each ship a top-level `src` package with
+# a same-named `src.processSimpleFluents`, so they cannot both be imported under
+# the real name. Tensor-pEC is therefore loaded in an ISOLATED module namespace
+# (_import_isolated_src) that does not disturb Tensor-EC's already-imported
+# `src`; the two SimpleFluent / EventRecognition classes stay fully independent
+# (separate class-level state), which is required since both keep their window
+# parameters and instances on the class object.
+
+_TPEC_FLUENT = ("moving", "true")   # arbitrary stand-in for f(X, Y) = v; only the shape matters
+_TENSOR_PEC_IMPORT_ERROR = None
+_TPEC_ALIAS = "_tensor_pec_src"     # sys.modules namespace the isolated `src` is republished under
+
+
+def _import_isolated_src(root_dir, alias):
+    """Import the `src` package (and submodules) from `root_dir` into sys.modules
+    under `alias` (and `alias.<submodule>`), isolated from any other top-level
+    `src` package that is already imported (e.g. Tensor-EC's).
+
+    Returns (alias_package_module, None) on success, (None, exception) on failure.
+
+    Mechanism: snapshot and evict any cached `src*` modules, prepend `root_dir`
+    so the framework's internal `from src.X import *` resolves against THIS
+    directory, import `src` (its __init__ pulls in the submodules), snapshot the
+    freshly loaded module objects, then restore sys.path / the original `src*`
+    modules and republish the snapshot under `alias`. The module objects already
+    hold direct references to one another, so renaming them in sys.modules
+    afterwards does not break their cross-references.
+    """
+    import importlib
+    real = "src"
+    saved = {k: _sys.modules[k] for k in list(_sys.modules)
+             if k == real or k.startswith(real + ".")}
+    for k in saved:
+        del _sys.modules[k]
+    _sys.path.insert(0, root_dir)
+    fresh, err = {}, None
+    try:
+        importlib.import_module(real)                  # runs src/__init__.py -> loads submodules
+        fresh = {k: _sys.modules[k] for k in list(_sys.modules)
+                 if k == real or k.startswith(real + ".")}
+    except Exception as e:                             # noqa: BLE001
+        err = e
+    finally:
+        try:
+            _sys.path.remove(root_dir)
+        except ValueError:
+            pass
+        for k in list(_sys.modules):
+            if k == real or k.startswith(real + "."):
+                del _sys.modules[k]
+        _sys.modules.update(saved)                     # restore the original `src*` (if any)
+    if err is not None:
+        return None, err
+    for k, v in fresh.items():                         # republish the snapshot under `alias`
+        _sys.modules[alias + k[len(real):]] = v
+    return _sys.modules.get(alias), None
+
+
+def _locate_tensor_pec():
+    """Return an absolute path to a Tensor-pEC directory, or None."""
+    cands = []
+    env = _os.environ.get("TENSOR_PEC_DIR")
+    if env:
+        cands.append(env)
+    try:
+        here = _os.path.dirname(_os.path.abspath(__file__))
+    except NameError:                                  # __file__ undefined (e.g. REPL)
+        here = _os.getcwd()
+    for base in (_os.getcwd(), here):
+        cands += [_os.path.join(base, "Tensor-pEC"),
+                  _os.path.join(base, "..", "Tensor-pEC"),
+                  base]                                # in case we are run from inside Tensor-pEC
+    for c in cands:
+        if c and _os.path.isfile(_os.path.join(c, "src", "processSimpleFluents.py")):
+            return _os.path.abspath(c)
+    return None
+
+
+_TPEC_DIR = _locate_tensor_pec()
+_TENSOR_PEC_OK = False
+_TPEC_SF = None
+_TPEC_ER = None
+if _TPEC_DIR is not None:
+    try:
+        from scipy import sparse as sp                 # also imported by the Tensor-EC block; harmless
+        _tpec_pkg, _tpec_err = _import_isolated_src(_TPEC_DIR, _TPEC_ALIAS)
+        if _tpec_err is not None:
+            raise _tpec_err
+        _TPEC_SF = _sys.modules[_TPEC_ALIAS + ".processSimpleFluents"].SimpleFluent
+        _TPEC_ER = _sys.modules[_TPEC_ALIAS + ".eventRecognition"].EventRecognition
+        _TENSOR_PEC_OK = True
+    except Exception as _e:                            # noqa: BLE001
+        _TENSOR_PEC_IMPORT_ERROR = _e
+        _TENSOR_PEC_OK = False
+
+
+def tensorpec_available():
+    """True iff the Tensor-pEC framework was located and imported."""
+    return _TENSOR_PEC_OK
+
+
+# Last (C, N) the Tensor-pEC class state was configured for, so repeated calls at
+# the same size reuse it (the per-cell sweep changes N every step anyway).
+_tpec_last_cn = None
+
+
+def _tpec_prepare(C, N):
+    """Configure exactly the class state the probabilistic __holdsAtMatrix__ reads
+    for an ndim=2 fluent over C entities and N time slices.
+
+    Sets only what the linear solve touches: the dimensions (dim1=C, dim2=N), the
+    entity maps (for the open-interval read-back), the one-step shift U, and the
+    termination-at-query-time tensors termAtQt / empty. It deliberately does NOT
+    call EventRecognition.__updateParams__, because that also materialises the
+    dense (dim2 x dim2) `upper` helper (O(N^2)) which the probabilistic path never
+    uses and which would OOM at large N. U is built with sp.diags (O(N)) and
+    termAtQt only touches the last column, so prepare stays light even for large
+    C, N. Cached on (C, N).
+    """
+    global _tpec_last_cn
+    if _tpec_last_cn == (C, N):
+        return
+    ER = _TPEC_ER
+    ER.shape = N                                       # dim2 = shape = N time columns (0..N-1)
+    ER.step = N - 2
+    ER.clock = 1
+    ER.dynamic_grounding = True
+    ER.format_of_sparse = "csr"
+    ER.initTime = 0
+    ER.qt = N - 2                                      # query time; events live in [1, N-2]
+    ER.map_entities = {}
+    ER.inv_map_entities = {}
+    ER.n_entities = 0
+    for k in range(C):
+        ER.__updateEntities__((str(k),))               # registers C entities -> dim1 = C
+    ER.dim1 = ER.n_entities
+    ER.dim2 = ER.shape
+    ER.eye = np.ones((1, 1))                           # unused by the solve; set for completeness
+    ER.U = sp.diags([1.0], 1, (N, N))                  # one-step shift (superdiagonal), O(N)
+    ER.termAtQt = {}
+    ER.empty = {}
+    for dim in (1, 2):
+        ER.empty[dim] = sp.csr_matrix((C ** dim, N))
+        t = sp.dok_matrix((C ** dim, N))
+        t[:, -1] = 1.0                                 # force termination at the query time
+        ER.termAtQt[dim] = sp.csr_matrix(t)
+    _tpec_last_cn = (C, N)
+
+
+def _to_tpec_sparse(arr_NCC):
+    """(N, C, C) float array -> (C**2, N) CSR (row = flattened FVP, col = time).
+
+    Same layout/inverse as _to_tec_sparse: the C-order flatten of the trailing
+    (C, C) grid puts FVP (i, j) on row i*C + j, matching Tensor-pEC's
+    en_pos = i*C + j convention. Indices are sorted because the solve's row
+    flatten assumes ascending time per FVP row.
+    """
+    a = np.asarray(arr_NCC, dtype=float)
+    N, C = a.shape[0], a.shape[1]
+    m = sp.csr_matrix(a.reshape(N, C * C).T)
+    m.sort_indices()
+    return m
+
+
+def _tpec_make_runner(p_iota_NCC, p_nu_tau_NCC, p_iota_nu_tau_NCC, C, N):
+    """Build a zero-arg callable that computes one probabilistic holdsAt tensor,
+    plus the fluent it writes to.
+
+    The probabilistic initiations/terminations are built ONCE here (outside the
+    timed region) and handed to __holdsAtMatrix__ through the definition['holdsAt']
+    callback, which simply returns them -- so, exactly as in the Tensor-EC bridge,
+    the cost of constructing the inputs is excluded and only the holdsAt-tensor
+    solve is timed. The two matrices encode the recurrence h[t]=a[t-1]h[t-1]+b[t-1]:
+
+        matrix_B = P(initiated)                              ( = b, the fresh-init term )
+        matrix_C = 1 - (P(not-term) - P(init and not-term))  ( = 1 - a, the 'broken' prob )
+                   + termAtQt                                ( last column forced to 1 )
+
+    The termAtQt term forces the last time column broken so the C-order flatten of
+    all FVPs into one vector decouples cleanly at FVP-row boundaries (the inputs
+    leave t=0 and t=N-1 event-free, so this only sets the boundary). State that
+    would leak between runs (intervals, open_interval) is reset on each call.
+    """
+    _tpec_prepare(C, N)
+    ER = _TPEC_ER
+    matrix_B = _to_tpec_sparse(p_iota_NCC)
+    broken = 1.0 - (np.asarray(p_nu_tau_NCC, dtype=float)
+                    - np.asarray(p_iota_nu_tau_NCC, dtype=float))
+    matrix_C = (_to_tpec_sparse(broken) + ER.termAtQt[2]).tocsr()
+    matrix_C.sort_indices()
+    definition = {"holdsAt": lambda open_m, term_qt: (matrix_B, matrix_C)}
+    f = _TPEC_SF.__createNewInstance__(_TPEC_FLUENT, 2)
+    empty2 = ER.empty[2]
+
+    def run():
+        f.intervals = {}
+        f.open_interval = None
+        f.__holdsAtMatrix__(definition, empty2, True)  # linear (sparse-solve) path
+        return f.matrix
+
+    return run, f
+
+
+def tensorpec_holdsAt(p_iota_NCC, p_nu_tau_NCC, p_iota_nu_tau_NCC):
+    """Compute one probabilistic holdsAt tensor with Tensor-pEC; return it as a
+    (C**2, N) float array (for correctness comparison against prob_nolog_ec)."""
+    run, _f = _tpec_make_runner(p_iota_NCC, p_nu_tau_NCC, p_iota_nu_tau_NCC,
+                                np.asarray(p_iota_NCC).shape[1], np.asarray(p_iota_NCC).shape[0])
+    out = run().toarray()
+    _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+    return out
 
 
 # ===========================================================================
@@ -517,15 +816,17 @@ def _ms(t):
     return f"{t.mean * 1e3:.3f} ± {t.std * 1e3:.3f}"
 
 
-def _print_header(col_keys, has_tec=False):
+def _print_header(col_keys, has_tec=False, has_tpec=False):
     cols = "".join(f"{k:>{_COL_W}}" for k in col_keys)
-    extra = f"{'speedup':>10}" + (f"{'par/TEC':>12}" if has_tec else "")
+    extra = f"{'speedup':>10}" + (f"{'par/TEC':>12}" if has_tec else "") \
+            + (f"{'par/TpEC':>12}" if has_tpec else "")
     print(f"{'N':>12}{'C':>6}{cols}{extra}")
-    print("-" * (12 + 6 + _COL_W * len(col_keys) + 10 + (12 if has_tec else 0)))
+    print("-" * (12 + 6 + _COL_W * len(col_keys) + 10
+                 + (12 if has_tec else 0) + (12 if has_tpec else 0)))
     #print("(each cell = mean ± sample std, in ms, over n_repeat timed runs)")
 
 
-def _print_row(row, col_keys, has_tec=False):
+def _print_row(row, col_keys, has_tec=False, has_tpec=False):
     cells = "".join(f"{_ms(row[k]):>{_COL_W}}" for k in col_keys)
     # Speedup = best sequential / best parallel (by mean), when both exist.
     seqs = [row[k].mean for k in col_keys
@@ -540,10 +841,17 @@ def _print_row(row, col_keys, has_tec=False):
         tec_ok = isinstance(tec, Timing) and math.isfinite(tec.mean)
         vs = f"{tec.mean / min(pars):.1f}x" if (tec_ok and pars) else "--"
         extra += f"{vs:>12}"
+    if has_tpec:
+        # How much faster the best parallel scan is than Tensor-pEC's holdsAt.
+        tpec = row.get("tensorpec")
+        tpec_ok = isinstance(tpec, Timing) and math.isfinite(tpec.mean)
+        vs = f"{tpec.mean / min(pars):.1f}x" if (tpec_ok and pars) else "--"
+        extra += f"{vs:>12}"
     print(f"{row['N']:>12}{row['C']:>6}{cells}{extra}")
 
 
-def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, seed=0, include_tensorec=None, save_inputs_dir=None):
+def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, seed=0,
+              include_tensorec=None, include_tensorpec=None, save_inputs_dir=None):
     """Sweep all available {CPU, GPU} x {sequential, parallel} configurations.
 
     kind:      "boolean", "prob_nolog", or "prob".
@@ -592,11 +900,36 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
     else:
         include_tec = False
 
+    # Resolve whether Tensor-pEC participates. It is the probabilistic baseline,
+    # so it attaches to the prob_nolog / prob sweeps (the probabilistic inertia),
+    # never to the Boolean one.
+    _PROB_KINDS = ("prob_nolog", "prob")
+    if include_tensorpec is None:
+        include_tpec = (kind in _PROB_KINDS) and tensorpec_available()
+    elif include_tensorpec:
+        if kind not in _PROB_KINDS:
+            print(f"[info] include_tensorpec ignored for kind={kind!r} "
+                  f"(Tensor-pEC's holdsAt is the probabilistic inertia axiom).")
+            include_tpec = False
+        elif not tensorpec_available():
+            hint = f" ({_TENSOR_PEC_IMPORT_ERROR})" if _TENSOR_PEC_IMPORT_ERROR else ""
+            print("[info] include_tensorpec requested but Tensor-pEC was not found; "
+                  "set TENSOR_PEC_DIR to its directory." + hint)
+            include_tpec = False
+        else:
+            include_tpec = True
+    else:
+        include_tpec = False
+
     # With Tensor-EC in the mix, feed every method well-formed interval data so
     # they all compute the same holdsAt (see random_interval_inputs). The scans
     # are data-independent, so their timings are unaffected by the switch.
     if include_tec:
         make_inputs = random_interval_inputs
+    # Likewise for Tensor-pEC: well-formed sparse probabilistic intervals on which
+    # the scans and the sparse solve compute the identical holdsAt probabilities.
+    if include_tpec:
+        make_inputs = random_prob_interval_inputs
 
     def fits(N, C):
         return max_bytes is None or N * C * C * bytes_per_elem * 2 <= max_bytes
@@ -613,13 +946,19 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
     col_keys = [f"{a}_{d}" for (a, d, _, _) in configs]
     if include_tec:
         col_keys.append("tensorec")               # scipy-sparse CPU holdsAt (Tensor-EC)
+    if include_tpec:
+        col_keys.append("tensorpec")              # scipy-sparse CPU holdsAt (Tensor-pEC)
 
     print(f"\n=== {kind} sweep (budget {budget}s/config) ===")
     if include_tec:
         print("[tensorec] timing Tensor-EC SimpleFluent.__holdsAtMatrix__ (inertia "
               "path, CPU/scipy); inputs are well-formed intervals so every method "
               "computes the identical holdsAt.")
-    _print_header(col_keys, has_tec=include_tec)
+    if include_tpec:
+        print("[tensorpec] timing Tensor-pEC SimpleFluent.__holdsAtMatrix__ (linear "
+              "sparse-solve path, CPU/scipy); inputs are well-formed probabilistic "
+              "intervals so every method computes the identical holdsAt.")
+    _print_header(col_keys, has_tec=include_tec, has_tpec=include_tpec)
 
     rows = []
     for C in C_values:
@@ -667,8 +1006,29 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
                     else:
                         row["tensorec"] = dt
 
+            # Tensor-pEC column. As with Tensor-EC, the probabilistic
+            # initiations/terminations (matrix_B / matrix_C) are built from the
+            # same host arrays OUTSIDE the timed region (inside _tpec_make_runner);
+            # only the linear holdsAt solve is timed, matching the framework's own
+            # in-method holdsAt timer.
+            if include_tpec:
+                if "tensorpec" in skipped:
+                    row["tensorpec"] = None
+                else:
+                    p_iota_np = np.asarray(inputs[0])
+                    p_nu_tau_np = np.asarray(inputs[1])
+                    p_iont_np = np.asarray(inputs[2])
+                    runner, _f = _tpec_make_runner(p_iota_np, p_nu_tau_np, p_iont_np, C, N)
+                    dt = _bench_callable(runner, budget=budget)
+                    _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+                    if math.isinf(dt.mean):
+                        skipped.add("tensorpec")
+                        row["tensorpec"] = None
+                    else:
+                        row["tensorpec"] = dt
+
             rows.append(row)
-            _print_row(row, col_keys, has_tec=include_tec)
+            _print_row(row, col_keys, has_tec=include_tec, has_tpec=include_tpec)
         print()
     return rows
 
@@ -686,6 +1046,7 @@ if __name__ == "__main__":
     C_values = [2**i for i in range(3, 15, 3)] # [2**i for i in range(0,15)]
     N_values = [2**i for i in range(10, 33, 3)] # [2**i for i in range(10,33)]
 
+    '''
     run_sweep(
         "boolean",
         C_values=C_values,
@@ -694,6 +1055,28 @@ if __name__ == "__main__":
         max_bytes= 2 ** 31, 
         save_inputs_dir=None, 
         include_tensorec=True,
+    )
+    '''
+    '''
+    run_sweep(
+        "prob_nolog",
+        C_values=C_values,
+        N_values=N_values,
+        budget=TIME_BUDGET_S,
+        max_bytes= 2 ** 31,
+        save_inputs_dir=None,
+        include_tensorpec=True,
+    )
+    '''
+    
+    run_sweep(
+        "prob",
+        C_values=C_values,
+        N_values=N_values,
+        budget=TIME_BUDGET_S,
+        max_bytes= 2 ** 31,
+        save_inputs_dir=None,
+        include_tensorpec=True,
     )
 
     # Estimate the GPU's effective parallel width P for the Boolean parallel scan.
