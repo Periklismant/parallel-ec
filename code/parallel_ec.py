@@ -811,6 +811,8 @@ _COL_W = 24
 
 def _ms(t):
     """Format a Timing (or None) as 'mean ± std' in milliseconds."""
+    if isinstance(t, str):
+        return t
     if t is None or math.isinf(t.mean):
         return "  --  "
     return f"{t.mean * 1e3:.3f} ± {t.std * 1e3:.3f}"
@@ -995,16 +997,22 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
                 if "tensorec" in skipped:
                     row["tensorec"] = None
                 else:
-                    iota_np = np.asarray(inputs[0])
-                    tau_np = np.asarray(inputs[1])
-                    runner, _f = _tec_make_runner(iota_np, tau_np, C, N)
-                    dt = _bench_callable(runner, budget=budget)
-                    _SF.instances.pop(_TEC_FLUENT, None)
-                    if math.isinf(dt.mean):
+                    iota_np = np.asarray(inputs[0]); tau_np = np.asarray(inputs[1])
+                    try:
+                        runner, _f = _tec_make_runner(iota_np, tau_np, C, N)
+                        dt = _bench_callable(runner, budget=budget)
+                        _SF.instances.pop(_TEC_FLUENT, None)
+                        if math.isinf(dt.mean):
+                            skipped.add("tensorec")
+                            row["tensorec"] = "TIME"           # exceeded the budget
+                            print(f"[tensorec] N={N} C={C}: exceeded {budget}s budget; skipping larger N")
+                        else:
+                            row["tensorec"] = dt
+                    except (RuntimeError, MemoryError) as e:
+                        _SF.instances.pop(_TEC_FLUENT, None)
                         skipped.add("tensorec")
-                        row["tensorec"] = None
-                    else:
-                        row["tensorec"] = dt
+                        row["tensorec"] = "OOM"                # ran out of memory building/walking holdsAt
+                        print(f"[tensorec] N={N} C={C}: {type(e).__name__} ({e}); skipping larger N")
 
             # Tensor-pEC column. As with Tensor-EC, the probabilistic
             # initiations/terminations (matrix_B / matrix_C) are built from the
@@ -1015,17 +1023,22 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
                 if "tensorpec" in skipped:
                     row["tensorpec"] = None
                 else:
-                    p_iota_np = np.asarray(inputs[0])
-                    p_nu_tau_np = np.asarray(inputs[1])
-                    p_iont_np = np.asarray(inputs[2])
-                    runner, _f = _tpec_make_runner(p_iota_np, p_nu_tau_np, p_iont_np, C, N)
-                    dt = _bench_callable(runner, budget=budget)
-                    _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
-                    if math.isinf(dt.mean):
+                    p_iota_np = np.asarray(inputs[0]); p_nu_tau_np = np.asarray(inputs[1]); p_iont_np = np.asarray(inputs[2])
+                    try:
+                        runner, _f = _tpec_make_runner(p_iota_np, p_nu_tau_np, p_iont_np, C, N)
+                        dt = _bench_callable(runner, budget=budget)
+                        _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+                        if math.isinf(dt.mean):
+                            skipped.add("tensorpec")
+                            row["tensorpec"] = "TIME"           # exceeded the budget
+                            print(f"[tensorpec] N={N} C={C}: exceeded {budget}s budget; skipping larger N")
+                        else:
+                            row["tensorpec"] = dt
+                    except (RuntimeError, MemoryError) as e:
+                        _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
                         skipped.add("tensorpec")
-                        row["tensorpec"] = None
-                    else:
-                        row["tensorpec"] = dt
+                        row["tensorpec"] = "OOM"                # solver ran out of memory
+                        print(f"[tensorpec] N={N} C={C}: {type(e).__name__} ({e}); skipping larger N")
 
             rows.append(row)
             _print_row(row, col_keys, has_tec=include_tec, has_tpec=include_tpec)
@@ -1043,10 +1056,9 @@ if __name__ == "__main__":
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(3, 15, 3)] # [2**i for i in range(0,15)]
-    N_values = [2**i for i in range(10, 33, 3)] # [2**i for i in range(10,33)]
+    C_values = [2**i for i in range(5,15)]
+    N_values = [2**i for i in range(10,33)]
 
-    '''
     run_sweep(
         "boolean",
         C_values=C_values,
@@ -1056,7 +1068,7 @@ if __name__ == "__main__":
         save_inputs_dir=None, 
         include_tensorec=True,
     )
-    '''
+
     '''
     run_sweep(
         "prob_nolog",
@@ -1069,6 +1081,7 @@ if __name__ == "__main__":
     )
     '''
     
+    '''
     run_sweep(
         "prob",
         C_values=C_values,
@@ -1078,6 +1091,7 @@ if __name__ == "__main__":
         save_inputs_dir=None,
         include_tensorpec=True,
     )
+    '''
 
     # Estimate the GPU's effective parallel width P for the Boolean parallel scan.
     # Wide, fine N sweep at small C so the depth-bound -> throughput-bound knee is
