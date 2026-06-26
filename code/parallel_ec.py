@@ -1056,9 +1056,10 @@ if __name__ == "__main__":
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(10,12)] #15)]
+    C_values = [2**i for i in range(7,8)] #15)]
     N_values = [2**i for i in range(10,33)]
 
+    '''
     run_sweep(
         "boolean",
         C_values=C_values,
@@ -1068,8 +1069,8 @@ if __name__ == "__main__":
         save_inputs_dir=None, 
         include_tensorec=True,
     )
-
     '''
+
     run_sweep(
         "prob_nolog",
         C_values=C_values,
@@ -1079,8 +1080,7 @@ if __name__ == "__main__":
         save_inputs_dir=None,
         include_tensorpec=True,
     )
-    '''
-    
+
     '''
     run_sweep(
         "prob",

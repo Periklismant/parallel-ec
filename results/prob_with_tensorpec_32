@@ -1,0 +1,19 @@
+JAX backend: gpu, devices: [CudaDevice(id=0)]
+
+
+=== prob_nolog sweep (budget 10.0s/config) ===
+[tensorpec] timing Tensor-pEC SimpleFluent.__holdsAtMatrix__ (linear sparse-solve path, CPU/scipy); inputs are well-formed probabilistic intervals so every method computes the identical holdsAt.
+           N     C                 seq_cpu                 par_cpu                 seq_gpu                 par_gpu               tensorpec   speedup    par/TpEC
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+        1024    32           2.914 ± 1.068           2.042 ± 0.504           5.165 ± 0.018           0.078 ± 0.028         241.938 ± 4.271     37.5x     3110.5x
+        2048    32           2.374 ± 0.605           7.292 ± 0.415           9.742 ± 0.240           0.098 ± 0.014         501.319 ± 6.721     24.2x     5108.5x
+        4096    32           6.270 ± 0.937          18.308 ± 0.996          19.113 ± 0.233           0.176 ± 0.020       1028.665 ± 10.736     35.7x     5857.5x
+        8192    32          14.831 ± 1.122          43.069 ± 1.973          38.344 ± 0.069           0.375 ± 0.037       2232.066 ± 22.061     39.6x     5953.0x
+[tensorpec] N=16384 C=32: RuntimeError (SUPERLU_MALLOC fails for buf in intCalloc() at line 173 in file ../scipy/sparse/linalg/_dsolve/SuperLU/SRC/memory.c
+); skipping larger N
+       16384    32          31.520 ± 2.140          88.877 ± 3.782          76.082 ± 0.068           0.782 ± 0.015                     OOM     40.3x          --
+       32768    32          58.369 ± 4.408         168.526 ± 5.508         151.771 ± 0.087           1.948 ± 0.079                    --       30.0x          --
+       65536    32         114.864 ± 4.949         316.212 ± 5.427         303.158 ± 0.099           3.717 ± 0.051                    --       30.9x          --
+      131072    32         224.859 ± 9.192        613.030 ± 10.066         601.673 ± 0.117           7.054 ± 0.043                    --       31.9x          --
+      262144    32        431.466 ± 21.489       1198.477 ± 13.236        1213.153 ± 0.170          13.824 ± 0.131                    --       31.2x          --
+
