@@ -1056,7 +1056,7 @@ if __name__ == "__main__":
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(5,15)]
+    C_values = [2**i for i in range(10,12)] #15)]
     N_values = [2**i for i in range(10,33)]
 
     run_sweep(
