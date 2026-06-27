@@ -1046,10 +1046,683 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
     return rows
 
 
+# ===========================================================================
+# Real-data inertia benchmark (e.g. CAVIAR, BREST)
+# ===========================================================================
+# The sweeps above synthesise dense (N, C, C) inputs. This section runs the SAME
+# comparison -- {sequential, parallel} x {CPU, GPU} JAX scans plus the Tensor-EC
+# interval walk -- on the REAL initiation/termination tensors a collaborator
+# ships.
+#
+# Supported input layouts (load_real_chunks auto-detects which):
+#   * a DIRECTORY (e.g. caviar_crisp/, brest_crisp/) holding one file per
+#     fluent/chunk, named "<fluent>_<initiation|termination>_chunk_<NN>.npy"
+#     (or .npz). Each file is a scipy.sparse matrix saved with
+#     scipy.sparse.save_npz and loaded back with scipy.sparse.load_npz -- this is
+#     the current format and the matrices are kept SPARSE end-to-end (BREST is
+#     1102 x ~1.05M, far too large to densify whole);
+#   * a legacy single .npz archive of dense named arrays (np.load), one 2-D array
+#     per key with the same key naming -- still handled for backward compatibility.
+#
+# Either way an entry is a (n_rows, N) matrix: row = flattened fluent-value pair
+# (FVP), col = time. This is ALREADY the (C**ndim, N) "row=FVP, col=time" layout
+# the Tensor-EC bridge uses, so the matrix is handed to Tensor-EC verbatim and the
+# scans receive its transpose (N, n_rows); the scan path densifies only the
+# truncated first-N columns (gated by max_bytes), the Tensor-EC/Tensor-pEC path
+# stays sparse.
+#
+# Independence of chunks. Every matrix (every chunk, every fluent, every file) is
+# a self-contained timeline; chunks are NEVER concatenated along time. The hard
+# cap on the timeline length N is therefore the time dimension of the matrix
+# itself: the N sweep truncates to the first N columns and never exceeds N_max.
+#
+# Why it is a fair race. When the scan, the sequential scan and the Tensor-EC
+# inertia walk compute the identical holdsAt tensor (check_correctness verifies
+# this per benchmarked (chunk, N)), the scans are data-independent in cost (dense
+# (N, n_rows), same ops regardless of contents) while the Tensor-EC column
+# reflects the real interval workload (cost scales with the nonzero/interval
+# count) -- the point of timing on real rather than synthetic data. NOTE: a
+# dataset whose events touch the time boundaries (t=0 or t=N-1) or whose cells are
+# not strictly {0,1} (BREST stores -1 in places) can make the cell-exact check
+# flag boundary cells; the boolean scan reads any nonzero as an event.
+
+import re as _re
+
+_REAL_KEY_RE = _re.compile(
+    r"^(?P<fluent>.+)_(?P<kind>initiation|termination)_chunk_(?P<chunk>\d+)$")
+
+
+def _densify(m):
+    """Return a dense 2-D float ndarray from a scipy.sparse matrix or an ndarray."""
+    return m.toarray() if sp.issparse(m) else np.asarray(m)
+
+
+def _nnz(m):
+    """Number of stored nonzeros, for a scipy.sparse matrix or a dense ndarray."""
+    return int(m.nnz) if sp.issparse(m) else int(np.count_nonzero(m))
+
+
+class RealChunk(NamedTuple):
+    """One real (initiation, termination) tensor pair for a fluent/chunk.
+
+    init_rt, term_rt are (n_rows, N) matrices in the file's native (row=FVP,
+    col=time) layout -- a scipy.sparse matrix for the current per-file format, or
+    a dense ndarray for the legacy .npz archive; the rest of the pipeline accepts
+    either. ndim/dim1 satisfy n_rows == dim1 ** ndim and are only what the
+    Tensor-EC interval walk needs to decode an FVP-row index into entities; they
+    do NOT affect the scans (which see n_rows independent timelines) and change
+    neither the computed holdsAt nor the Tensor-EC timing.
+    """
+    fluent: str
+    chunk: int
+    ndim: int
+    dim1: int
+    n_rows: int
+    N: int
+    init_rt: object
+    term_rt: object
+
+
+def _infer_ndim_dim1(n_rows, arity=None):
+    """Recover (ndim, dim1) from an FVP-row count: n_rows == dim1 ** ndim.
+
+    With an explicit arity, dim1 is the integer arity-th root (checked). Without
+    one, use the same rule Tensor-EC's own benchmark_holdsAt.infer_dims applies:
+    treat the fluent as binary (ndim=2) when n_rows is a perfect square, else
+    unary (ndim=1). The choice only labels the Tensor-EC entity decoding -- it
+    changes neither the scans nor the computed holdsAt (verified on CAVIAR, where
+    e.g. a 4-row unary `person` chunk decoded as ndim=2/dim1=2 still matches the
+    scans cell-for-cell). Pass `arities` to run_real_sweep to override per fluent.
+    """
+    n_rows = int(n_rows)
+    if arity is not None:
+        if arity == 1:
+            return 1, n_rows
+        root = round(n_rows ** (1.0 / arity))
+        if root ** arity != n_rows:
+            raise ValueError(
+                f"n_rows={n_rows} is not a perfect {arity}-th power (arity={arity})")
+        return arity, root
+    r = math.isqrt(n_rows)
+    if r * r == n_rows:
+        return 2, r
+    return 1, n_rows
+
+
+def load_real_chunks(npz_path, fluents=None, arities=None):
+    """Load and group a real dataset into a list of RealChunk (sorted by
+    (fluent, chunk)).
+
+    `npz_path` may be either:
+      * a DIRECTORY of per-fluent/chunk files named
+        "<fluent>_<initiation|termination>_chunk_<NN>.npy" (or .npz), each a
+        scipy.sparse matrix saved with scipy.sparse.save_npz -- the current
+        format. Files are loaded with scipy.sparse.load_npz and kept SPARSE (CSR);
+        or
+      * a legacy single .npz archive of dense named arrays (np.load), one 2-D
+        array per key with the same key naming -- still handled for compatibility.
+
+    fluents: optional iterable restricting which fluents to keep (default: all).
+    arities: optional {fluent: ndim} overriding the perfect-square inference for
+             that fluent (e.g. {"person_true": 1}).
+    Names/keys not matching "<fluent>_<initiation|termination>_chunk_<NN>", or
+    whose value is not a 2-D matrix, are skipped; a fluent/chunk missing either
+    half of the (initiation, termination) pair is skipped.
+    """
+    arities = arities or {}
+    want = set(fluents) if fluents is not None else None
+    pairs = {}
+
+    if os.path.isdir(npz_path):
+        # Current format: one scipy.sparse file per fluent/chunk in the directory.
+        for fname in sorted(os.listdir(npz_path)):
+            stem, ext = os.path.splitext(fname)
+            if ext.lower() not in (".npy", ".npz"):
+                continue
+            m = _REAL_KEY_RE.match(stem)
+            if not m:
+                continue
+            fluent = m.group("fluent")
+            if want is not None and fluent not in want:
+                continue
+            mat = sp.load_npz(os.path.join(npz_path, fname))   # scipy.sparse.load_npz
+            if mat.ndim != 2:
+                continue
+            pairs.setdefault((fluent, int(m.group("chunk"))), {})[m.group("kind")] = mat.tocsr()
+    else:
+        # Legacy: a single .npz archive of dense named arrays.
+        data = np.load(npz_path, allow_pickle=True)
+        for key in data.files:
+            m = _REAL_KEY_RE.match(key)
+            if not m:
+                continue
+            fluent = m.group("fluent")
+            if want is not None and fluent not in want:
+                continue
+            arr = data[key]
+            if not isinstance(arr, np.ndarray) or arr.dtype == object or arr.ndim != 2:
+                continue
+            pairs.setdefault((fluent, int(m.group("chunk"))), {})[m.group("kind")] = arr
+
+    chunks = []
+    for (fluent, chunk), halves in sorted(pairs.items()):
+        if "initiation" not in halves or "termination" not in halves:
+            continue
+        init = halves["initiation"]
+        term = halves["termination"]
+        if init.shape != term.shape:
+            raise ValueError(f"{fluent} chunk {chunk}: initiation {init.shape} != "
+                             f"termination {term.shape}")
+        n_rows, N = int(init.shape[0]), int(init.shape[1])
+        ndim, dim1 = _infer_ndim_dim1(n_rows, arities.get(fluent))
+        chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, init, term))
+    return chunks
+
+
+def _real_scan_inputs(init_rt, term_rt, N):
+    """(n_rows, N_full) init/term  ->  two bool (N, n_rows) arrays for the scans.
+
+    Truncates to the first N time columns (chunks are independent timelines, so
+    N <= the matrix's own time dimension), densifies that slice (the inputs may be
+    scipy.sparse; the scan needs a dense array), and transposes to the time-leading
+    layout the scans expect. The trailing axis is the flat n_rows FVPs; the scan
+    cost depends only on N * n_rows, so a binary fluent's (C, C) factorisation is
+    irrelevant and the inputs are kept 2-D (the same path serves unary and binary).
+    Any nonzero is read as an event (BREST stores -1 as well as 1).
+    """
+    iota = np.ascontiguousarray(_densify(init_rt[:, :N]).astype(bool).T)
+    tau = np.ascontiguousarray(_densify(term_rt[:, :N]).astype(bool).T)
+    return iota, tau
+
+
+def _tec_make_runner_real(init_rt, term_rt, ndim, dim1, N):
+    """Tensor-EC holdsAt runner for a real (row=FVP, col=time) tensor pair.
+
+    The (n_rows, N) inputs are already in Tensor-EC's sparse layout, so -- unlike
+    _tec_make_runner, which reshapes a dense (N, C, C) tensor -- they are converted
+    to CSR verbatim ONCE here, outside the timed region. The returned zero-arg
+    callable resets the per-run interval state and runs the default ("inertia")
+    holdsAt path, exactly the region _tec_make_runner times (and that the framework's
+    own in-method process_time instrumentation measures).
+    """
+    _BH.ensure_prepared(dim1, N, clock=1, linear=LINEAR_FLAG_TENSOREC)
+    init_csr = sp.csr_matrix(init_rt, dtype=float); init_csr.sort_indices()
+    term_csr = sp.csr_matrix(term_rt, dtype=float); term_csr.sort_indices()
+    f = _SF.__createNewInstance__(_TEC_FLUENT, ndim)
+
+    def run():
+        f.intervals = {}
+        f.open_interval = None
+        f.__holdsAtMatrix__(init_csr, term_csr, LINEAR_FLAG_TENSOREC)
+        return f.matrix
+
+    return run, f
+
+
+def tensorec_holdsAt_real(init_rt, term_rt, ndim, dim1):
+    """Compute one holdsAt tensor with Tensor-EC for a real (n_rows, N) pair and
+    return it as an (n_rows, N) bool array (for the scan-vs-Tensor-EC check)."""
+    N = int(init_rt.shape[1])
+    run, _f = _tec_make_runner_real(init_rt, term_rt, ndim, dim1, N)
+    out = run().toarray() > 0
+    _SF.instances.pop(_TEC_FLUENT, None)
+    return out
+
+
+# --- Probabilistic real-data path (kind="prob_nolog" / "prob") -------------
+# The probabilistic counterparts of the three Boolean helpers above. A real
+# *probabilistic* dataset is expected to have the SAME structure as the crisp one
+# -- a directory of per-fluent/chunk scipy.sparse files (or a legacy .npz) named
+# "<fluent>_<initiation|termination>_chunk_<NN>" -- but with entries in [0, 1]
+# rather than {0, 1}. The two raw tensors P(init) and P(term) are mapped to the
+# three inputs the probabilistic inertia (eq. 15) needs exactly as the codebase's
+# event generators do for disjoint init/term cells (random_prob_interval_inputs):
+# P(not tau) = 1 - P(tau) and the joint P(iota and not tau) = min(P(iota), P(not
+# tau)) (which is P(iota) at an init cell, 0 at a term cell). The Boolean
+# scans/Tensor-EC are replaced by the probabilistic scans (prob_nolog_ec /
+# prob_ec) and Tensor-pEC.
+
+_NP_PROB = np.float32   # host dtype mirroring _PROB_DTYPE (jnp.float32) for the scans
+
+
+def _real_scan_inputs_prob(init_rt, term_rt, N):
+    """(n_rows, N_full) probabilistic init/term -> three (N, n_rows) float arrays
+    (p_iota, p_nu_tau, p_iota_nu_tau) for the probabilistic scans.
+
+    Truncates to the first N time columns (chunks are independent timelines) and
+    transposes to the time-leading layout the scans expect. The three EC inputs
+    are derived as for disjoint init/term cells: p_nu_tau = 1 - p_term and
+    p_iota_nu_tau = min(p_iota, p_nu_tau). Kept 2-D (n_rows independent timelines);
+    a binary fluent's (C, C) factorisation is irrelevant to the scan cost, and the
+    one path serves unary and binary fluents alike.
+    """
+    p_iota = _densify(init_rt[:, :N]).astype(_NP_PROB)
+    p_term = _densify(term_rt[:, :N]).astype(_NP_PROB)
+    p_nu_tau = 1.0 - p_term
+    p_iota_nu_tau = np.minimum(p_iota, p_nu_tau)
+    tr = lambda a: np.ascontiguousarray(a.T)
+    return tr(p_iota), tr(p_nu_tau), tr(p_iota_nu_tau)
+
+
+def _tpec_make_runner_real(init_rt, term_rt, ndim, dim1, N):
+    """Tensor-pEC probabilistic holdsAt runner for a real (row=FVP, col=time) pair.
+
+    The probabilistic analogue of _tec_make_runner_real. The (n_rows, N) init/term
+    probabilities are already in Tensor-pEC's sparse (row=FVP, col=time) layout, so
+    -- unlike _tpec_make_runner, which reshapes a dense (N, C, C) tensor -- the two
+    solve matrices are built from them verbatim ONCE here, outside the timed region:
+
+        matrix_B = P(init)
+        matrix_C = 1 - (P(not term) - P(init and not term)) + termAtQt[ndim]
+
+    with P(not term) = 1 - p_term and P(init and not term) = min(P(init), P(not
+    term)). The returned zero-arg callable resets per-run interval state and runs
+    the linear (sparse bidiagonal solve) holdsAt path -- exactly the region
+    _tpec_make_runner times and the framework's own process_time measures. The
+    fluent instance is popped first so it carries THIS chunk's ndim (the cached
+    instance from a previous fluent may have a different one).
+    """
+    p_iota_rt = _densify(init_rt[:, :N]).astype(float)
+    p_term_rt = _densify(term_rt[:, :N]).astype(float)
+    p_nu_tau_rt = 1.0 - p_term_rt
+    p_iota_nu_tau_rt = np.minimum(p_iota_rt, p_nu_tau_rt)
+    _tpec_prepare(dim1, N)
+    ER = _TPEC_ER
+    matrix_B = sp.csr_matrix(p_iota_rt); matrix_B.sort_indices()
+    broken = 1.0 - (p_nu_tau_rt - p_iota_nu_tau_rt)        # = 1 - a (the 'broken' prob)
+    matrix_C = (sp.csr_matrix(broken) + ER.termAtQt[ndim]).tocsr()
+    matrix_C.sort_indices()
+    definition = {"holdsAt": lambda open_m, term_qt: (matrix_B, matrix_C)}
+    _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+    f = _TPEC_SF.__createNewInstance__(_TPEC_FLUENT, ndim)
+    empty_nd = ER.empty[ndim]
+
+    def run():
+        f.intervals = {}
+        f.open_interval = None
+        f.__holdsAtMatrix__(definition, empty_nd, True)   # linear (sparse-solve) path
+        return f.matrix
+
+    return run, f
+
+
+def tensorpec_holdsAt_real(init_rt, term_rt, ndim, dim1):
+    """Compute one probabilistic holdsAt tensor with Tensor-pEC for a real
+    (n_rows, N) pair; return it as an (n_rows, N) float array (for the
+    scan-vs-Tensor-pEC check)."""
+    N = int(init_rt.shape[1])
+    run, _f = _tpec_make_runner_real(init_rt, term_rt, ndim, dim1, N)
+    out = run().toarray()
+    _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+    return out
+
+
+def _auto_n_values(N_max, n_steps=1, n_min=256):
+    """A few timeline lengths up to N_max: powers of two in [n_min, N_max] with
+    N_max appended, thinned to about n_steps values (first and last kept). N is
+    always clamped to the array's time dimension, so it can never exceed N_max."""
+    n_min = max(4, min(n_min, N_max))
+    vals, k = [], n_min
+    while k < N_max:
+        vals.append(k)
+        k *= 2
+    #vals.append(N_max)
+    #vals = sorted({v for v in vals if 4 <= v <= N_max})
+    #if len(vals) > n_steps:
+    #    idx = np.linspace(0, len(vals) - 1, n_steps).round().astype(int)
+    #    vals = sorted({vals[i] for i in idx})
+    return vals
+
+
+def _print_real_header(col_keys, tensor_key=None):
+    cols = "".join(f"{k:>{_COL_W}}" for k in col_keys)
+    ratio = {"tensorec": "par/TEC", "tensorpec": "par/TpEC"}.get(tensor_key)
+    extra = f"{'speedup':>10}" + (f"{ratio:>12}" if ratio else "")
+    print(f"{'N':>10}{'rows':>8}{cols}{extra}")
+    print("-" * (10 + 8 + _COL_W * len(col_keys) + 10 + (12 if ratio else 0)))
+
+
+def _print_real_row(row, col_keys, tensor_key=None):
+    cells = "".join(f"{_ms(row[k]):>{_COL_W}}" for k in col_keys)
+    # Speedup = best sequential / best parallel (by mean), when both exist.
+    seqs = [row[k].mean for k in col_keys
+            if k.startswith("seq") and isinstance(row[k], Timing) and math.isfinite(row[k].mean)]
+    pars = [row[k].mean for k in col_keys
+            if k.startswith("par") and isinstance(row[k], Timing) and math.isfinite(row[k].mean)]
+    extra = f"{(f'{min(seqs) / min(pars):.1f}x' if seqs and pars else '--'):>10}"
+    if tensor_key in ("tensorec", "tensorpec"):
+        t = row.get(tensor_key)
+        t_ok = isinstance(t, Timing) and math.isfinite(t.mean)
+        extra += f"{(f'{t.mean / min(pars):.1f}x' if (t_ok and pars) else '--'):>12}"
+    print(f"{row['N']:>10}{row['rows']:>8}{cells}{extra}")
+
+
+_REAL_KINDS = ("boolean", "prob_nolog", "prob")
+
+
+def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
+                   arities=None, chunk_selection="largest", n_values=None, n_steps=5,
+                   budget=TIME_BUDGET_S, max_bytes=None, include_tensorec=None,
+                   check_correctness=True):
+    """Benchmark {seq, par} x {CPU, GPU} JAX scans + a sparse baseline on REAL data.
+
+    npz_path:         path to the dataset: a DIRECTORY of per-fluent/chunk
+                      scipy.sparse files (current format) or a legacy .npz archive
+                      of dense named arrays; keys/names are
+                      "<fluent>_<initiation|termination>_chunk_<NN>".
+    dataset_label:    just a label for the printed banner.
+    kind:             which inertia axiom / data to benchmark (one flag, not three
+                      separate functions):
+                        "boolean"    -> crisp {0,1} data: boolean_ec scans vs
+                                        Tensor-EC (exact cell-for-cell check).
+                        "prob_nolog" -> probabilistic [0,1] data in linear space:
+                                        prob_nolog_ec scans vs Tensor-pEC.
+                        "prob"       -> same probabilistic data, scan run in LOG
+                                        space (prob_ec, output exponentiated for the
+                                        check) vs Tensor-pEC.
+                      The probabilistic kinds read the SAME file layout, just with
+                      probabilities in the cells; P(not tau)=1-P(tau) and the joint
+                      P(iota and not tau)=min(P(iota),P(not tau)) are derived for you.
+    fluents:          restrict to these fluents (default: every fluent in the file).
+    arities:          {fluent: ndim} override for the entity decoding
+                      (default: per-fluent perfect-square inference).
+    chunk_selection:  which chunk(s) per fluent to benchmark:
+                        "largest" -> the single chunk with the most FVP rows,
+                        "all"     -> every chunk,
+                        int / iterable of ints -> exactly those chunk number(s).
+    n_values:         explicit timeline lengths to sweep, each clamped to the
+                      chunk's own time dimension (chunks are independent, so N is
+                      never taken past a single tensor's time axis); default
+                      auto-picks ~n_steps values up to that maximum.
+    budget/max_bytes: as in run_sweep -- larger N at the same chunk is skipped once
+                      a configuration exceeds the time budget or would not fit.
+    include_tensorec: include the sparse baseline column (Tensor-EC for kind
+                      "boolean", Tensor-pEC for the probabilistic kinds). Default
+                      True iff that framework was importable.
+    check_correctness: if True, verify the parallel scan and the sparse baseline
+                      compute the same holdsAt on each benchmarked (chunk, N) and
+                      warn on any mismatch (exact for boolean, np.allclose for the
+                      probabilistic kinds); an extra, untimed evaluation.
+
+    The scans are data-independent in cost (dense (N, n_rows), identical ops
+    regardless of contents), while the sparse-baseline column reflects the real
+    interval/nonzero workload -- which is the point of timing on real data. Returns
+    the list of result rows (each tagged with its fluent and chunk).
+    """
+    if kind not in _REAL_KINDS:
+        raise ValueError(f"kind must be one of {_REAL_KINDS}, got {kind!r}")
+    is_prob = kind != "boolean"
+
+    # Scan kernel for this kind (the single `parallel` flag picks seq vs par).
+    _EC = {"boolean": boolean_ec, "prob_nolog": prob_nolog_ec, "prob": prob_ec}[kind]
+    seq = functools.partial(_EC, parallel=False)
+    par = functools.partial(_EC, parallel=True)
+
+    # Sparse baseline (Tensor-EC for crisp, Tensor-pEC for probabilistic).
+    if is_prob:
+        tensor_col, tensor_name = "tensorpec", "Tensor-pEC"
+        tensor_ok, tensor_err = tensorpec_available(), _TENSOR_PEC_IMPORT_ERROR
+        tensor_env, make_runner = "TENSOR_PEC_DIR", _tpec_make_runner_real
+        tensor_pop = lambda: _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
+        tensor_holds = tensorpec_holdsAt_real
+    else:
+        tensor_col, tensor_name = "tensorec", "Tensor-EC"
+        tensor_ok, tensor_err = tensorec_available(), _TENSOR_EC_IMPORT_ERROR
+        tensor_env, make_runner = "TENSOR_EC_DIR", _tec_make_runner_real
+        tensor_pop = lambda: _SF.instances.pop(_TEC_FLUENT, None)
+        tensor_holds = tensorec_holdsAt_real
+
+    include_tensor = tensor_ok if include_tensorec is None else bool(include_tensorec)
+    if include_tensorec and not tensor_ok:
+        hint = f" ({tensor_err})" if tensor_err else ""
+        print(f"[info] include_tensorec requested but {tensor_name} was not found; "
+              f"set {tensor_env} to its directory." + hint)
+        include_tensor = False
+
+    # (algorithm label, device label, device, fn) for every available device.
+    configs = []
+    for dev_label, dev in (("cpu", _device("cpu")), ("gpu", _device("gpu"))):
+        if dev is None:
+            print(f"[info] no {dev_label} backend; skipping {dev_label} columns")
+            continue
+        configs.append(("seq", dev_label, dev, seq))
+        configs.append(("par", dev_label, dev, par))
+    col_keys = [f"{a}_{d}" for (a, d, _, _) in configs]
+    if include_tensor:
+        col_keys.append(tensor_col)                # scipy-sparse CPU holdsAt baseline
+
+    # bool: 1 byte/elem, two inputs; prob: 4-byte float32, three inputs.
+    bytes_per_elem = (np.dtype(_NP_PROB).itemsize if is_prob else 1)
+    copy_factor = (12 if is_prob else 8)           # rough live-copy count for the skip guard
+    def fits(N, n_rows):
+        return max_bytes is None or N * n_rows * bytes_per_elem * copy_factor <= max_bytes
+
+    chunks = load_real_chunks(npz_path, fluents=fluents, arities=arities)
+    if not chunks:
+        print(f"[warn] no usable (initiation, termination) chunks found in {npz_path}")
+        return []
+
+    by_fluent = {}
+    for c in chunks:
+        by_fluent.setdefault(c.fluent, []).append(c)
+
+    def select(cs):
+        if chunk_selection == "all":
+            return cs
+        if chunk_selection == "largest":
+            return [max(cs, key=lambda c: (c.n_rows, -c.chunk))]   # ties -> lowest chunk index
+        if isinstance(chunk_selection, int):
+            return [c for c in cs if c.chunk == chunk_selection]
+        wanted = set(chunk_selection)
+        return [c for c in cs if c.chunk in wanted]
+
+    axiom = "probabilistic" if is_prob else "Boolean"
+    print(f"\n=== {dataset_label} real-data {axiom} inertia sweep "
+          f"(kind={kind}, budget {budget}s/config) ===")
+    print(f"file: {npz_path}")
+    if include_tensor:
+        space = " (linear sparse solve)" if is_prob else " (inertia path)"
+        print(f"[{tensor_col}] timing {tensor_name} SimpleFluent.__holdsAtMatrix__"
+              f"{space}, CPU/scipy, on the real initiation/termination tensors verbatim.")
+    if check_correctness and include_tensor:
+        how = "within tolerance (np.allclose)" if is_prob else "cell-for-cell"
+        print(f"[check] verifying the parallel scan and {tensor_name} agree {how} "
+              "on every benchmarked (chunk, N).")
+
+    rows_out = []
+    for fluent in sorted(by_fluent):
+        for c in select(by_fluent[fluent]):
+            Ns = ([n for n in n_values if 4 <= n <= c.N] if n_values is not None
+                  else _auto_n_values(c.N, n_steps=n_steps))
+
+            print("n_values: ")
+            print(Ns)
+            print()
+            if not Ns:
+                print(f"[info] fluent={fluent} chunk={c.chunk:02d}: no N in range for "
+                      f"N_max={c.N}; skipping")
+                continue
+            print(f"\n-- fluent={fluent}  chunk={c.chunk:02d}  ndim={c.ndim}  dim1={c.dim1}  "
+                  f"rows(FVPs)={c.n_rows}  N_max={c.N}  "
+                  f"init_nnz={_nnz(c.init_rt)}  term_nnz={_nnz(c.term_rt)} --")
+            _print_real_header(col_keys, tensor_key=tensor_col if include_tensor else None)
+
+            skipped = set()                         # (algo, device)/tensor_col over budget at smaller N
+            for N in Ns:
+                if not fits(N, c.n_rows):
+                    continue                        # too large to allocate; skip
+                inputs = (_real_scan_inputs_prob(c.init_rt, c.term_rt, N) if is_prob
+                          else _real_scan_inputs(c.init_rt, c.term_rt, N))
+                row = {"N": N, "rows": c.n_rows}
+
+                for algo, dev_label, dev, fn in configs:
+                    key = f"{algo}_{dev_label}"
+                    if key in skipped:
+                        row[key] = None
+                        continue
+                    dev_inputs = []
+                    for arr in inputs:              # 2 arrays (boolean) or 3 (prob)
+                        d = jax.device_put(arr, dev)
+                        d.block_until_ready()       # finish transfer BEFORE timing
+                        dev_inputs.append(d)
+                    dt = _bench(fn, *dev_inputs, budget=budget)
+                    if math.isinf(dt.mean):
+                        skipped.add(key)            # skip larger N for this config
+                        row[key] = None
+                    else:
+                        row[key] = dt
+
+                # Sparse-baseline column: built from the real (n_rows, N) slice; the
+                # CSR conversion and class-state setup happen outside the timed region
+                # (inside the make_runner), matching the framework's own timer.
+                if include_tensor:
+                    if tensor_col in skipped:
+                        row[tensor_col] = None
+                    else:
+                        try:
+                            runner, _f = make_runner(
+                                c.init_rt[:, :N], c.term_rt[:, :N], c.ndim, c.dim1, N)
+                            dt = _bench_callable(runner, budget=budget)
+                            tensor_pop()
+                            if math.isinf(dt.mean):
+                                skipped.add(tensor_col)
+                                row[tensor_col] = "TIME"
+                                print(f"[{tensor_col}] N={N}: exceeded {budget}s budget; skipping larger N")
+                            else:
+                                row[tensor_col] = dt
+                        except (RuntimeError, MemoryError) as e:
+                            tensor_pop()
+                            skipped.add(tensor_col)
+                            row[tensor_col] = "OOM"
+                            print(f"[{tensor_col}] N={N}: {type(e).__name__} ({e}); skipping larger N")
+
+                if check_correctness and include_tensor and tensor_col not in skipped:
+                    par_h = np.asarray(_EC(*inputs, parallel=True))               # (N, rows)
+                    ref = tensor_holds(c.init_rt[:, :N], c.term_rt[:, :N],
+                                       c.ndim, c.dim1)                            # (rows, N)
+                    if is_prob:
+                        ph = np.exp(par_h) if kind == "prob" else par_h          # back to linear
+                        if not np.allclose(ph.T, ref, rtol=1e-3, atol=1e-5):
+                            md = float(np.max(np.abs(ph.T - ref)))
+                            print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
+                                  f"scan vs {tensor_name} max|delta|={md:.2e} exceeds tol")
+                    elif not np.array_equal(par_h.T, ref):
+                        n_diff = int((par_h.T != ref).sum())
+                        print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
+                              f"scan vs {tensor_name} differ in {n_diff}/{par_h.size} cells")
+
+                rows_out.append({"fluent": fluent, "chunk": c.chunk, **row})
+                _print_real_row(row, col_keys, tensor_key=tensor_col if include_tensor else None)
+        print()
+    return rows_out
+
+
+def _locate_real_npz(name, data_dir=None):
+    """Find a real dataset by base name: a DIRECTORY `name/` (current per-file
+    scipy.sparse format) or a legacy `name` / `name.npz` archive. Searches an
+    explicit data_dir, env REAL_DATA_DIR, then the repo's data/real next to this
+    file (or its parent). Returns an absolute path (directory or file) or None."""
+    roots = []
+    if data_dir:
+        roots.append(data_dir)
+    env = os.environ.get("REAL_DATA_DIR")
+    if env:
+        roots.append(env)
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+    except NameError:                               # __file__ undefined (e.g. REPL)
+        here = os.getcwd()
+    for base in (os.getcwd(), here):
+        roots += [os.path.join(base, "data", "real"),
+                  os.path.join(base, "..", "data", "real"),
+                  base]
+    for root in roots:
+        for cand in (os.path.join(root, name),             # directory or file as given
+                     os.path.join(root, name + ".npz")):   # legacy archive
+            if cand and (os.path.isdir(cand) or os.path.isfile(cand)):
+                return os.path.abspath(cand)
+    return None
+
+
+def run_caviar_real_sweep(data_dir=None, **kwargs):
+    """Convenience: locate the caviar_crisp dataset and run_real_sweep on it.
+
+    Accepts the current per-file format (a caviar_crisp/ directory of scipy.sparse
+    files) or a legacy caviar_crisp.npz archive. CAVIAR timelines are N=26452 long
+    (one chunk per fluent), so the N sweep is capped at 26452 -- chunks are
+    independent and never concatenated to exceed a single matrix's time axis.
+    Pass-through kwargs go to run_real_sweep (kind, fluents, chunk_selection,
+    n_values, arities, budget, max_bytes, include_tensorec, check_correctness, ...);
+    pass kind="prob_nolog" once a probabilistic CAVIAR dataset is in place.
+    """
+    path = _locate_real_npz("caviar_crisp", data_dir=data_dir)
+    if path is None:
+        raise FileNotFoundError(
+            "caviar_crisp not found (looked for a caviar_crisp/ directory or "
+            "caviar_crisp.npz); pass data_dir=... or set REAL_DATA_DIR")
+    return run_real_sweep(path, dataset_label="caviar", **kwargs)
+
+
+def run_brest_real_sweep(data_dir=None, **kwargs):
+    """Convenience: locate the brest_crisp dataset and run_real_sweep on it.
+
+    Accepts the current per-file format (a brest_crisp/ directory of scipy.sparse
+    files) or a legacy brest_crisp.npz archive. BREST is the large dataset:
+    timelines are N=1048578 and each matrix is 1102 x ~1.05M, so the dense JAX
+    scans only run at truncated N (the max_bytes / time-budget guards skip configs
+    that would not fit or would run too long -- the over-large ones drop out of the
+    table); the sparse Tensor-EC column, by contrast, can take much larger N. Bound
+    a run explicitly, e.g.
+        run_brest_real_sweep(chunk_selection="largest", max_bytes=2**31)
+        run_brest_real_sweep(fluents=["adrift_true"], n_values=[1024, 65536])
+    Note BREST stores -1 as well as 1 and has events at the time boundaries, so the
+    boolean scan reads any nonzero as an event and the cell-exact correctness check
+    may flag boundary cells (set check_correctness=False to silence it).
+    Pass-through kwargs go to run_real_sweep (kind, fluents, chunk_selection,
+    n_values, arities, budget, max_bytes, include_tensorec, check_correctness, ...).
+    Chunks are independent timelines, so N never exceeds a single matrix's N.
+    """
+    path = _locate_real_npz("brest_crisp", data_dir=data_dir)
+    if path is None:
+        raise FileNotFoundError(
+            "brest_crisp not found (looked for a brest_crisp/ directory or "
+            "brest_crisp.npz); pass data_dir=... or set REAL_DATA_DIR")
+    return run_real_sweep(path, dataset_label="brest", **kwargs)
+
+
 if __name__ == "__main__":
     print(f"JAX backend: {jax.default_backend()}, devices: {jax.devices()}\n")
     #_correctness()
     #_underflow_demo()
+
+    # ---- Real-data inertia benchmarks: {seq, par} x {CPU, GPU} JAX scans plus the
+    # matching sparse baseline (Tensor-EC for crisp data, Tensor-pEC for
+    # probabilistic), on real initiation/termination tensors.
+    # The data is a directory of scipy.sparse files per dataset (caviar_crisp/,
+    # brest_crisp/), loaded with scipy.sparse.load_npz and kept sparse. Each chunk
+    # is an independent timeline, so N is swept only up to that matrix's own time
+    # dimension (CAVIAR N=26452, BREST N=1048578). "largest" benchmarks the biggest
+    # chunk of each fluent; pass chunk_selection="all" or a chunk number.
+    # Place the caviar_crisp/ and brest_crisp/ directories under data/real/ (or set
+    # REAL_DATA_DIR, or pass data_dir=... to the wrappers).
+
+    # CAVIAR: crisp Boolean inertia (rows 10 / 100, N=26452 -- fits dense easily).
+    run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
+
+    # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
+    # bound them with max_bytes (over-large configs are skipped by the guards). The
+    # sparse Tensor-EC column can take larger N; raise max_bytes on a big machine.
+    #run_brest_real_sweep(chunk_selection="largest", max_bytes=2 ** 31, data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
+
+    # Probabilistic data (same directory/sparse layout, probabilities in the cells)
+    # -- enable once the collaborator sends it. kind="prob_nolog" times prob_nolog_ec
+    # scans vs Tensor-pEC in linear space; kind="prob" runs the scan in log space.
+    # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
+    # explicit path to run_real_sweep). Examples:
+    #   run_caviar_real_sweep(kind="prob_nolog", chunk_selection="largest")
+    #   run_brest_real_sweep(kind="prob_nolog", chunk_selection="largest", max_bytes=2 ** 31)
+    #   run_real_sweep("/path/to/caviar_prob", dataset_label="caviar",
+    #                  kind="prob_nolog", chunk_selection="largest")
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
@@ -1071,6 +1744,8 @@ if __name__ == "__main__":
     )
     '''
 
+    # --- existing synthetic probabilistic sweep (re-enable as needed) ---
+    '''
     run_sweep(
         "prob_nolog",
         C_values=C_values,
@@ -1080,6 +1755,7 @@ if __name__ == "__main__":
         save_inputs_dir=None,
         include_tensorpec=True,
     )
+    '''
 
     '''
     run_sweep(
