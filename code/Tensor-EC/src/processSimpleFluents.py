@@ -130,6 +130,7 @@ class SimpleFluent(EventRecognition):
 			del SimpleFluent.instances[self.fluent_str]
 			del self
 
+    # linear = True, linear_method = True
 	def __holdsAtMatrix__(self, initiations, terminations, linear_method: bool = False):
 
 		# Start timing the holdsAt tensor computation. On entry, `initiations`
@@ -154,7 +155,9 @@ class SimpleFluent(EventRecognition):
 			if linear_equation:
 
 				shape = ((self.dim1 ** self.ndim) * self.dim2, 1)
-				vector_b = ((initiations - initiations.multiply(terminations)) @ self.U)
+				vector_b = ((initiations - initiations.multiply(terminations)) @ self.U) 
+
+                vector_b = (initiations @ self.U)
 				vector_b = vector_b.reshape(shape, order='C').A
 				vector_t = np.reshape(terminations.A, newshape=(shape[0],), order='C')
 				vector_t = -1.0 + vector_t[:-1]
