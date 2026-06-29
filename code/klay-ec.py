@@ -380,8 +380,8 @@ def main() -> None:
         print(f"  {v:>4s} -> KLay literal id {var_to_id[v]}")
 
     # Example dimensions
-    N = 4
-    Omega = 128
+    N = 128
+    Omega = 256
 
     key = jax.random.PRNGKey(0)
 

@@ -133,6 +133,8 @@ class SimpleFluent(EventRecognition):
     # linear = True, linear_method = True
 	def __holdsAtMatrix__(self, initiations, terminations, linear_method: bool = False):
 
+        terminations = terminations - terminations.multiply(initiations != 0)
+
 		# Start timing the holdsAt tensor computation. On entry, `initiations`
 		# and `terminations` are already-materialised tensors (built in
 		# __execute__), so only the work below -- turning them into the
@@ -146,6 +148,7 @@ class SimpleFluent(EventRecognition):
 				holdsAt = sp.dok_matrix((self.dim1 ** self.ndim, self.dim2))
 
 		self.intervals = {}
+
 
 		if linear_method:
 
