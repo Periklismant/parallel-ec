@@ -1,0 +1,1 @@
+(change_in_speed_end + (n_change_in_speed_end * (change_in_speed_start + (n_change_in_speed_start * gap_start))))

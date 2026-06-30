@@ -1,0 +1,1 @@
+(gap_start + (n_gap_start * (velocity_GrMax + (n_velocity_GrMax * (velocity_GrMin_LtMax + (n_velocity_GrMin_LtMax * (velocity_GrMovMin_LtMin + (n_velocity_GrMovMin_LtMin * velocity_LtMovMin))))))))

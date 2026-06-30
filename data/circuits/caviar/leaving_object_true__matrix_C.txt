@@ -1,0 +1,1 @@
+((appear_2 * ((close_leaveDist_true * (disappear_2 + (n_disappear_2 * inactive_2 * person_true_1))) + (n_close_leaveDist_true * disappear_2))) + (n_appear_2 * disappear_2))

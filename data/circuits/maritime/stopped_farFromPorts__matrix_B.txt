@@ -1,0 +1,1 @@
+(stop_start * n_withinArea_nearPorts_true)

@@ -1,0 +1,1 @@
+(gap_start + (n_gap_start * (velocity_GrTugMax + (n_velocity_GrTugMax * (velocity_GrTugMin_LeTugMax + (n_velocity_GrTugMin_LeTugMax * velocity_LtTugMin))))))

@@ -1,0 +1,1 @@
+(n_abrupt_2 * close_interactDist_true * n_disappear_1 * n_disappear_2 * person_true_2 * n_running_2 * (active_1 + (n_active_1 * n_active_2 * inactive_1 * person_true_1)))

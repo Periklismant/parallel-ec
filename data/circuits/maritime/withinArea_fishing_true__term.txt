@@ -1,0 +1,1 @@
+(entersArea_fishing + (n_entersArea_fishing * (gap_start + (n_gap_start * leavesArea_fishing))))

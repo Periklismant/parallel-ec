@@ -1,0 +1,1 @@
+(abrupt_2 + (n_abrupt_2 * (disappear_1 + (n_disappear_1 * (disappear_2 + (n_disappear_2 * running_2))))))
