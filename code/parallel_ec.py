@@ -1209,27 +1209,51 @@ def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
     chunks = []
     print(sorted(pairs.items()))
     for (fluent, chunk), halves in sorted(pairs.items()):
-        if "initiation" not in halves or "termination" not in halves or "matrix_B" not in halves or "matrix_C" not in halves:
-            continue
-        if kind=="boolean":
+        if kind == "boolean":
+            if "initiation" not in halves or "termination" not in halves:
+                continue
+
             init = halves["initiation"]
             term = halves["termination"]
+
             if init.shape != term.shape:
-                raise ValueError(f"{fluent} chunk {chunk}: initiation {init.shape} != "
-                                 f"termination {term.shape}")
+                raise ValueError(
+                    f"{fluent} chunk {chunk}: initiation {init.shape} != termination {term.shape}"
+                )
+
             n_rows, N = int(init.shape[0]), int(init.shape[1])
+            ndim, dim1 = _infer_ndim_dim1(n_rows, arities.get(fluent))
+
+            chunks.append(
+                RealChunk(
+                    fluent, chunk, ndim, dim1, n_rows, N,
+                    init, term,
+                    None, None,
+                )
+            )
+
         else:
+            if "matrix_B" not in halves or "matrix_C" not in halves:
+                continue
+
             matrix_B = halves["matrix_B"]
             matrix_C = halves["matrix_C"]
+
             if matrix_B.shape != matrix_C.shape:
-                raise ValueError(f"{fluent} chunk {chunk}: matrix_B {matrix_B.shape} != "
-                                 f"matrix_C {matrix_C.shape}")
+                raise ValueError(
+                    f"{fluent} chunk {chunk}: matrix_B {matrix_B.shape} != matrix_C {matrix_C.shape}"
+                )
+
             n_rows, N = int(matrix_B.shape[0]), int(matrix_B.shape[1])
-        ndim, dim1 = _infer_ndim_dim1(n_rows, arities.get(fluent))
-        if kind=="boolean":
-            chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, init, term, None, None))
-        else:
-            chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, None, None, matrix_B, matrix_C))
+            ndim, dim1 = _infer_ndim_dim1(n_rows, arities.get(fluent))
+
+            chunks.append(
+                RealChunk(
+                    fluent, chunk, ndim, dim1, n_rows, N,
+                    None, None,
+                    matrix_B, matrix_C,
+                )
+            )
     return chunks
 
 
@@ -1298,74 +1322,69 @@ def tensorec_holdsAt_real(init_rt, term_rt, ndim, dim1):
 
 _NP_PROB = np.float32   # host dtype mirroring _PROB_DTYPE (jnp.float32) for the scans
 
+def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
+    """Real probabilistic Tensor-pEC inputs -> JAX probabilistic scan inputs.
 
-def _real_scan_inputs_prob(init_rt, term_rt, N):
-    """(n_rows, N_full) probabilistic init/term -> three (N, n_rows) float arrays
-    (p_iota, p_nu_tau, p_iota_nu_tau) for the probabilistic scans.
+    matrix_B is the fresh-initiation term b[t].
+    matrix_C is the broken-probability term c[t] = 1 - a[t].
 
-    Truncates to the first N time columns (chunks are independent timelines) and
-    transposes to the time-leading layout the scans expect. The three EC inputs
-    are derived as for disjoint init/term cells: p_nu_tau = 1 - p_term and
-    p_iota_nu_tau = min(p_iota, p_nu_tau). Kept 2-D (n_rows independent timelines);
-    a binary fluent's (C, C) factorisation is irrelevant to the scan cost, and the
-    one path serves unary and binary fluents alike.
+    The JAX probabilistic kernels expect:
+        p_iota,
+        p_nu_tau,
+        p_iota_nu_tau
+
+    and internally form:
+        a = p_nu_tau - p_iota_nu_tau
+        b = p_iota
+
+    Therefore we encode the already-built Tensor-pEC coefficients as:
+        p_iota = matrix_B
+        p_nu_tau = 1 - matrix_C
+        p_iota_nu_tau = 0
+
+    so the JAX recurrence uses:
+        a = 1 - matrix_C
+        b = matrix_B
     """
-    p_iota = _densify(init_rt[:, :N]).astype(_NP_PROB)
-    p_term = _densify(term_rt[:, :N]).astype(_NP_PROB)
-    p_nu_tau = 1.0 - p_term
-    p_iota_nu_tau = np.minimum(p_iota, p_nu_tau)
+    matrix_B = _densify(matrix_B_rt[:, :N]).astype(_NP_PROB)
+    matrix_C = _densify(matrix_C_rt[:, :N]).astype(_NP_PROB)
+
+    p_iota = matrix_B
+    p_nu_tau = 1.0 - matrix_C
+    p_iota_nu_tau = np.zeros_like(p_iota, dtype=_NP_PROB)
+
     tr = lambda a: np.ascontiguousarray(a.T)
     return tr(p_iota), tr(p_nu_tau), tr(p_iota_nu_tau)
 
 
-def _tpec_make_runner_real(init_rt, term_rt, ndim, dim1, N):
-    """Tensor-pEC probabilistic holdsAt runner for a real (row=FVP, col=time) pair.
-
-    The probabilistic analogue of _tec_make_runner_real. The (n_rows, N) init/term
-    probabilities are already in Tensor-pEC's sparse (row=FVP, col=time) layout, so
-    -- unlike _tpec_make_runner, which reshapes a dense (N, C, C) tensor -- the two
-    solve matrices are built from them verbatim ONCE here, outside the timed region:
-
-        matrix_B = P(init)
-        matrix_C = 1 - (P(not term) - P(init and not term)) + termAtQt[ndim]
-
-    with P(not term) = 1 - p_term and P(init and not term) = min(P(init), P(not
-    term)). The returned zero-arg callable resets per-run interval state and runs
-    the linear (sparse bidiagonal solve) holdsAt path -- exactly the region
-    _tpec_make_runner times and the framework's own process_time measures. The
-    fluent instance is popped first so it carries THIS chunk's ndim (the cached
-    instance from a previous fluent may have a different one).
-    """
-    p_iota_rt = _densify(init_rt[:, :N]).astype(float)
-    p_term_rt = _densify(term_rt[:, :N]).astype(float)
-    p_nu_tau_rt = 1.0 - p_term_rt
-    p_iota_nu_tau_rt = np.minimum(p_iota_rt, p_nu_tau_rt)
+def _tpec_make_runner_real(matrix_B_rt, matrix_C_rt, ndim, dim1, N):
+    """Tensor-pEC probabilistic holdsAt runner using real matrix_B/matrix_C files."""
     _tpec_prepare(dim1, N)
-    ER = _TPEC_ER
-    matrix_B = sp.csr_matrix(p_iota_rt); matrix_B.sort_indices()
-    broken = 1.0 - (p_nu_tau_rt - p_iota_nu_tau_rt)        # = 1 - a (the 'broken' prob)
-    matrix_C = (sp.csr_matrix(broken) + ER.termAtQt[ndim]).tocsr()
+
+    matrix_B = sp.csr_matrix(matrix_B_rt[:, :N], dtype=float)
+    matrix_B.sort_indices()
+
+    matrix_C = sp.csr_matrix(matrix_C_rt[:, :N], dtype=float)
     matrix_C.sort_indices()
+
     definition = {"holdsAt": lambda open_m, term_qt: (matrix_B, matrix_C)}
+
     _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
     f = _TPEC_SF.__createNewInstance__(_TPEC_FLUENT, ndim)
-    empty_nd = ER.empty[ndim]
+    empty_nd = _TPEC_ER.empty[ndim]
 
     def run():
         f.intervals = {}
         f.open_interval = None
-        f.__holdsAtMatrix__(definition, empty_nd, True)   # linear (sparse-solve) path
+        f.__holdsAtMatrix__(definition, empty_nd, True)
         return f.matrix
 
     return run, f
 
-
-def tensorpec_holdsAt_real(init_rt, term_rt, ndim, dim1):
-    """Compute one probabilistic holdsAt tensor with Tensor-pEC for a real
-    (n_rows, N) pair; return it as an (n_rows, N) float array (for the
-    scan-vs-Tensor-pEC check)."""
-    N = int(init_rt.shape[1])
-    run, _f = _tpec_make_runner_real(init_rt, term_rt, ndim, dim1, N)
+def tensorpec_holdsAt_real(matrix_B_rt, matrix_C_rt, ndim, dim1):
+    """Compute one probabilistic holdsAt tensor with Tensor-pEC from real B/C."""
+    N = int(matrix_B_rt.shape[1])
+    run, _f = _tpec_make_runner_real(matrix_B_rt, matrix_C_rt, ndim, dim1, N)
     out = run().toarray()
     _TPEC_SF.instances.pop(_TPEC_FLUENT, None)
     return out
@@ -1556,17 +1575,23 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                 print(f"[info] fluent={fluent} chunk={c.chunk:02d}: no N in range for "
                       f"N_max={c.N}; skipping")
                 continue
-            print(f"\n-- fluent={fluent}  chunk={c.chunk:02d}  ndim={c.ndim}  dim1={c.dim1}  "
-                  f"rows(FVPs)={c.n_rows}  N_max={c.N}  "
-                  f"init_nnz={_nnz(c.init_rt)}  term_nnz={_nnz(c.term_rt)} --")
+            if is_prob:
+                nnz_msg = f"matrix_B_nnz={_nnz(c.matrix_B_rt)}  matrix_C_nnz={_nnz(c.matrix_C_rt)}"
+            else:
+                nnz_msg = f"init_nnz={_nnz(c.init_rt)}  term_nnz={_nnz(c.term_rt)}"
+
+            print(
+                f"\n-- fluent={fluent}  chunk={c.chunk:02d}  ndim={c.ndim}  dim1={c.dim1}  "
+                f"rows(FVPs)={c.n_rows}  N_max={c.N}  {nnz_msg} --"
+            )
             _print_real_header(col_keys, tensor_key=tensor_col if include_tensor else None)
 
             skipped = set()                         # (algo, device)/tensor_col over budget at smaller N
             for N in Ns:
                 if not fits(N, c.n_rows):
                     continue                        # too large to allocate; skip
-                inputs = (_real_scan_inputs_prob(c.init_rt, c.term_rt, N) if is_prob
-                          else _real_scan_inputs(c.init_rt, c.term_rt, N))
+                inputs = (_real_scan_inputs_prob(c.matrix_B_rt, c.matrix_C_rt, N) if is_prob
+          else _real_scan_inputs(c.init_rt, c.term_rt, N))
                 row = {"N": N, "rows": c.n_rows}
 
                 for algo, dev_label, dev, fn in configs:
@@ -1594,8 +1619,14 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                         row[tensor_col] = None
                     else:
                         try:
-                            runner, _f = make_runner(
-                                c.init_rt[:, :N], c.term_rt[:, :N], c.ndim, c.dim1, N)
+                            if is_prob:
+                                runner, _f = make_runner(
+                                    c.matrix_B_rt[:, :N], c.matrix_C_rt[:, :N], c.ndim, c.dim1, N
+                                )
+                            else:
+                                runner, _f = make_runner(
+                                    c.init_rt[:, :N], c.term_rt[:, :N], c.ndim, c.dim1, N
+                                )
                             dt = _bench_callable(runner, budget=budget)
                             tensor_pop()
                             if math.isinf(dt.mean):
@@ -1612,8 +1643,16 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
 
                 if check_correctness and include_tensor and tensor_col not in skipped:
                     par_h = np.asarray(_EC(*inputs, parallel=True))               # (N, rows)
-                    ref = tensor_holds(c.init_rt[:, :N], c.term_rt[:, :N],
-                                       c.ndim, c.dim1)                            # (rows, N)
+                    if is_prob:
+                        ref = tensor_holds(
+                            c.matrix_B_rt[:, :N], c.matrix_C_rt[:, :N],
+                            c.ndim, c.dim1,
+                        )
+                    else:
+                        ref = tensor_holds(
+                            c.init_rt[:, :N], c.term_rt[:, :N],
+                            c.ndim, c.dim1,
+                        )
                     if is_prob:
                         ph = np.exp(par_h) if kind == "prob" else par_h          # back to linear
                         if not np.allclose(ph.T, ref, rtol=1e-3, atol=1e-5):
@@ -1733,17 +1772,16 @@ if __name__ == "__main__":
     # scans vs Tensor-pEC in linear space; kind="prob" runs the scan in log space.
     # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
     # explicit path to run_real_sweep). Examples:
-    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
+    #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(7,8)] #15)]
+    C_values = [2**i for i in range(1,15)] 
     N_values = [2**i for i in range(10,33)]
 
-    '''
     run_sweep(
         "boolean",
         C_values=C_values,
@@ -1753,7 +1791,6 @@ if __name__ == "__main__":
         save_inputs_dir=None, 
         include_tensorec=True,
     )
-    '''
 
     # --- existing synthetic probabilistic sweep (re-enable as needed) ---
     '''
