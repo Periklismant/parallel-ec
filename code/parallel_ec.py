@@ -1207,7 +1207,6 @@ def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
             pairs.setdefault((fluent, int(m.group("chunk"))), {})[m.group("kind")] = arr
 
     chunks = []
-    print(sorted(pairs.items()))
     for (fluent, chunk), halves in sorted(pairs.items()):
         if kind == "boolean":
             if "initiation" not in halves or "termination" not in halves:
@@ -1356,15 +1355,24 @@ def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
     tr = lambda a: np.ascontiguousarray(a.T)
     return tr(p_iota), tr(p_nu_tau), tr(p_iota_nu_tau)
 
-
 def _tpec_make_runner_real(matrix_B_rt, matrix_C_rt, ndim, dim1, N):
-    """Tensor-pEC probabilistic holdsAt runner using real matrix_B/matrix_C files."""
+    """Tensor-pEC probabilistic runner using real matrix_B/matrix_C files."""
     _tpec_prepare(dim1, N)
 
-    matrix_B = sp.csr_matrix(matrix_B_rt[:, :N], dtype=float)
-    matrix_B.sort_indices()
+    # Slice the prefix window.
+    matrix_B = sp.csr_matrix(matrix_B_rt[:, :N], dtype=float).tolil()
+    matrix_C = sp.csr_matrix(matrix_C_rt[:, :N], dtype=float).tolil()
 
-    matrix_C = sp.csr_matrix(matrix_C_rt[:, :N], dtype=float)
+    # Match the scan convention:
+    # JAX's _shift means column N-1 is not used to compute outputs 0..N-1.
+    # Tensor-pEC, however, needs a query-time boundary at the last column to
+    # prevent flattened FVP rows from leaking into each other.
+    matrix_B[:, -1] = 0.0
+    matrix_C[:, -1] = 1.0
+
+    matrix_B = matrix_B.tocsr()
+    matrix_C = matrix_C.tocsr()
+    matrix_B.sort_indices()
     matrix_C.sort_indices()
 
     definition = {"holdsAt": lambda open_m, term_qt: (matrix_B, matrix_C)}
@@ -1773,15 +1781,17 @@ if __name__ == "__main__":
     # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
     # explicit path to run_real_sweep). Examples:
     #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
+    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies", dataset_label="brest", kind="prob_nolog", chunk_selection="largest")
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
 
-    C_values = [2**i for i in range(1,15)] 
-    N_values = [2**i for i in range(10,33)]
-
+    #C_values = [2**i for i in range(1,15)] 
+    #N_values = [2**i for i in range(10,33)]
+    
+    '''
     run_sweep(
         "boolean",
         C_values=C_values,
@@ -1791,6 +1801,7 @@ if __name__ == "__main__":
         save_inputs_dir=None, 
         include_tensorec=True,
     )
+    '''
 
     # --- existing synthetic probabilistic sweep (re-enable as needed) ---
     '''

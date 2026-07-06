@@ -1,0 +1,11 @@
+JAX backend: gpu, devices: [CudaDevice(id=0)]
+
+
+=== brest real-data probabilistic inertia sweep (kind=prob_nolog, budget 10.0s/config) ===
+file: /home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies
+[tensorpec] timing Tensor-pEC SimpleFluent.__holdsAtMatrix__ (linear sparse solve), CPU/scipy, on the real initiation/termination tensors verbatim.
+[check] verifying the parallel scan and Tensor-pEC agree within tolerance (np.allclose) on every benchmarked (chunk, N).
+
+-- fluent=changingSpeed_true  chunk=01  ndim=1  dim1=1102  rows(FVPs)=1102  N_max=1048578  matrix_B_nnz=47244  matrix_C_nnz=102924 --
+         N    rows                 seq_cpu                 par_cpu                 seq_gpu                 par_gpu               tensorpec   speedup    par/TpEC
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
