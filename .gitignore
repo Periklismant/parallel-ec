@@ -7,3 +7,5 @@ parallel-ec/
 .ipynb_checkpoints/
 .DS_Store
 data/prob_events/Brest_5000.csv
+data/real/windows/*
+data/real/events/*
