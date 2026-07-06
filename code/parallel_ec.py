@@ -1089,7 +1089,7 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
 import re as _re
 
 _REAL_KEY_RE = _re.compile(
-    r"^(?P<fluent>.+)_(?P<kind>initiation|termination)_chunk_(?P<chunk>\d+)$")
+    r"^(?P<fluent>.+)_(?P<kind>initiation|termination|matrix_B|matrix_C)_chunk_(?P<chunk>\d+)$")
 
 
 def _densify(m):
@@ -1121,6 +1121,8 @@ class RealChunk(NamedTuple):
     N: int
     init_rt: object
     term_rt: object
+    matrix_B_rt: object
+    matrix_C_rt: object
 
 
 def _infer_ndim_dim1(n_rows, arity=None):
@@ -1149,7 +1151,7 @@ def _infer_ndim_dim1(n_rows, arity=None):
     return 1, n_rows
 
 
-def load_real_chunks(npz_path, fluents=None, arities=None):
+def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
     """Load and group a real dataset into a list of RealChunk (sorted by
     (fluent, chunk)).
 
@@ -1205,17 +1207,29 @@ def load_real_chunks(npz_path, fluents=None, arities=None):
             pairs.setdefault((fluent, int(m.group("chunk"))), {})[m.group("kind")] = arr
 
     chunks = []
+    print(sorted(pairs.items()))
     for (fluent, chunk), halves in sorted(pairs.items()):
-        if "initiation" not in halves or "termination" not in halves:
+        if "initiation" not in halves or "termination" not in halves or "matrix_B" not in halves or "matrix_C" not in halves:
             continue
-        init = halves["initiation"]
-        term = halves["termination"]
-        if init.shape != term.shape:
-            raise ValueError(f"{fluent} chunk {chunk}: initiation {init.shape} != "
-                             f"termination {term.shape}")
-        n_rows, N = int(init.shape[0]), int(init.shape[1])
+        if kind=="boolean":
+            init = halves["initiation"]
+            term = halves["termination"]
+            if init.shape != term.shape:
+                raise ValueError(f"{fluent} chunk {chunk}: initiation {init.shape} != "
+                                 f"termination {term.shape}")
+            n_rows, N = int(init.shape[0]), int(init.shape[1])
+        else:
+            matrix_B = halves["matrix_B"]
+            matrix_C = halves["matrix_C"]
+            if matrix_B.shape != matrix_C.shape:
+                raise ValueError(f"{fluent} chunk {chunk}: matrix_B {matrix_B.shape} != "
+                                 f"matrix_C {matrix_C.shape}")
+            n_rows, N = int(matrix_B.shape[0]), int(matrix_B.shape[1])
         ndim, dim1 = _infer_ndim_dim1(n_rows, arities.get(fluent))
-        chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, init, term))
+        if kind=="boolean":
+            chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, init, term, None, None))
+        else:
+            chunks.append(RealChunk(fluent, chunk, ndim, dim1, n_rows, N, None, None, matrix_B, matrix_C))
     return chunks
 
 
@@ -1497,7 +1511,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
     def fits(N, n_rows):
         return max_bytes is None or N * n_rows * bytes_per_elem * copy_factor <= max_bytes
 
-    chunks = load_real_chunks(npz_path, fluents=fluents, arities=arities)
+    chunks = load_real_chunks(npz_path, kind=kind, fluents=fluents, arities=arities)
     if not chunks:
         print(f"[warn] no usable (initiation, termination) chunks found in {npz_path}")
         return []
@@ -1535,9 +1549,9 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
             Ns = ([n for n in n_values if 4 <= n <= c.N] if n_values is not None
                   else _auto_n_values(c.N, n_steps=n_steps))
 
-            print("n_values: ")
-            print(Ns)
-            print()
+            #print("n_values: ")
+            #print(Ns)
+            #print()
             if not Ns:
                 print(f"[info] fluent={fluent} chunk={c.chunk:02d}: no N in range for "
                       f"N_max={c.N}; skipping")
@@ -1707,7 +1721,7 @@ if __name__ == "__main__":
     # REAL_DATA_DIR, or pass data_dir=... to the wrappers).
 
     # CAVIAR: crisp Boolean inertia (rows 10 / 100, N=26452 -- fits dense easily).
-    #run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
+    # run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
 
     # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
     # bound them with max_bytes (over-large configs are skipped by the guards). The
@@ -1715,14 +1729,11 @@ if __name__ == "__main__":
     #run_brest_real_sweep(chunk_selection="largest", max_bytes=2 ** 31, data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
 
     # Probabilistic data (same directory/sparse layout, probabilities in the cells)
-    # -- enable once the collaborator sends it. kind="prob_nolog" times prob_nolog_ec
+    # kind="prob_nolog" times prob_nolog_ec
     # scans vs Tensor-pEC in linear space; kind="prob" runs the scan in log space.
     # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
     # explicit path to run_real_sweep). Examples:
-    #   run_caviar_real_sweep(kind="prob_nolog", chunk_selection="largest")
-    #   run_brest_real_sweep(kind="prob_nolog", chunk_selection="largest", max_bytes=2 ** 31)
-    #   run_real_sweep("/path/to/caviar_prob", dataset_label="caviar",
-    #                  kind="prob_nolog", chunk_selection="largest")
+    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
