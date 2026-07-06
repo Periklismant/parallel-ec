@@ -1,0 +1,1 @@
+(entersArea_nearCoast5k + (n_entersArea_nearCoast5k * (gap_start + (n_gap_start * leavesArea_nearCoast5k))))

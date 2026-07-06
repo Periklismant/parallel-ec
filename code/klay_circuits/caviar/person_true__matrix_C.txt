@@ -1,0 +1,1 @@
+(abrupt + (n_abrupt * (active + (n_active * (disappear + (n_disappear * (running + (n_running * walking))))))))

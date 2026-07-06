@@ -1,0 +1,1212 @@
+[
+  {
+    "dataset": "caviar",
+    "fluent": "person",
+    "role": "init",
+    "file": "caviar/person__init.txt",
+    "n_vars": 4,
+    "size": 13,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt",
+      "active",
+      "running",
+      "walking"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "person",
+    "role": "term",
+    "file": "caviar/person__term.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "disappear"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "fighting",
+    "role": "init",
+    "file": "caviar/fighting__init.txt",
+    "n_vars": 4,
+    "size": 5,
+    "max_abs_err_vs_tensor": 2.7755575615628914e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_1",
+      "close_fightDist_true",
+      "inactive_2",
+      "person_true_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "fighting",
+    "role": "term_t1",
+    "file": "caviar/fighting__term_t1.txt",
+    "n_vars": 2,
+    "size": 5,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "disappear_1",
+      "disappear_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "fighting",
+    "role": "term_t2",
+    "file": "caviar/fighting__term_t2.txt",
+    "n_vars": 5,
+    "size": 15,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "close_fightDist_false",
+      "running_1",
+      "running_2",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "meeting",
+    "role": "init",
+    "file": "caviar/meeting__init.txt",
+    "n_vars": 6,
+    "size": 10,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "active_1",
+      "active_2",
+      "close_interactDist_true",
+      "inactive_1",
+      "person_true_1",
+      "person_true_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "meeting",
+    "role": "term_t1",
+    "file": "caviar/meeting__term_t1.txt",
+    "n_vars": 4,
+    "size": 13,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_2",
+      "disappear_1",
+      "disappear_2",
+      "running_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "meeting",
+    "role": "term_t2",
+    "file": "caviar/meeting__term_t2.txt",
+    "n_vars": 5,
+    "size": 19,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_1",
+      "close_meetDist_false",
+      "running_1",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "moving",
+    "role": "init",
+    "file": "caviar/moving__init.txt",
+    "n_vars": 6,
+    "size": 7,
+    "max_abs_err_vs_tensor": 6.938893903907228e-18,
+    "ddnnf_valid": true,
+    "variables": [
+      "close_moveDist_true",
+      "disappear_1",
+      "disappear_2",
+      "orientation_true",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "leaving_object",
+    "role": "init",
+    "file": "caviar/leaving_object__init.txt",
+    "n_vars": 4,
+    "size": 5,
+    "max_abs_err_vs_tensor": 2.7755575615628914e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "appear_2",
+      "close_leaveDist_true",
+      "inactive_2",
+      "person_true_1"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "leaving_object",
+    "role": "term",
+    "file": "caviar/leaving_object__term.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "disappear_2"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_fishing_true",
+    "role": "init",
+    "file": "maritime/withinArea_fishing_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_fishing"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_fishing_true",
+    "role": "term",
+    "file": "maritime/withinArea_fishing_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_fishing",
+      "gap_start",
+      "leavesArea_fishing"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast_true",
+    "role": "init",
+    "file": "maritime/withinArea_nearCoast_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast_true",
+    "role": "term",
+    "file": "maritime/withinArea_nearCoast_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast",
+      "gap_start",
+      "leavesArea_nearCoast"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast5k_true",
+    "role": "init",
+    "file": "maritime/withinArea_nearCoast5k_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast5k"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast5k_true",
+    "role": "term",
+    "file": "maritime/withinArea_nearCoast5k_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast5k",
+      "gap_start",
+      "leavesArea_nearCoast5k"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearPorts_true",
+    "role": "init",
+    "file": "maritime/withinArea_nearPorts_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearPorts"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearPorts_true",
+    "role": "term",
+    "file": "maritime/withinArea_nearPorts_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearPorts",
+      "gap_start",
+      "leavesArea_nearPorts"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_nearPorts",
+    "role": "init",
+    "file": "maritime/gap_nearPorts__init.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_nearPorts",
+    "role": "term",
+    "file": "maritime/gap_nearPorts__term.txt",
+    "n_vars": 2,
+    "size": 5,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_end",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_farFromPorts",
+    "role": "init",
+    "file": "maritime/gap_farFromPorts__init.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_farFromPorts",
+    "role": "term",
+    "file": "maritime/gap_farFromPorts__term.txt",
+    "n_vars": 2,
+    "size": 5,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_end",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_nearPorts",
+    "role": "init",
+    "file": "maritime/stopped_nearPorts__init.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "stop_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_nearPorts",
+    "role": "term",
+    "file": "maritime/stopped_nearPorts__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "stop_end",
+      "stop_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_farFromPorts",
+    "role": "init",
+    "file": "maritime/stopped_farFromPorts__init.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "stop_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_farFromPorts",
+    "role": "term",
+    "file": "maritime/stopped_farFromPorts__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "stop_end",
+      "stop_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "lowSpeed_true",
+    "role": "init",
+    "file": "maritime/lowSpeed_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "slow_motion_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "lowSpeed_true",
+    "role": "term",
+    "file": "maritime/lowSpeed_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "slow_motion_end",
+      "slow_motion_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "changingSpeed_true",
+    "role": "init",
+    "file": "maritime/changingSpeed_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "change_in_speed_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "changingSpeed_true",
+    "role": "term",
+    "file": "maritime/changingSpeed_true__term.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "change_in_speed_end",
+      "change_in_speed_start",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "highSpeedNearCoast_true",
+    "role": "init",
+    "file": "maritime/highSpeedNearCoast_true__init.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrHcNCMax",
+      "withinArea_nearCoast_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "highSpeedNearCoast_true",
+    "role": "term",
+    "file": "maritime/highSpeedNearCoast_true__term.txt",
+    "n_vars": 3,
+    "size": 4,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrHcNCMax",
+      "velocity_LtHcNCMax",
+      "withinArea_nearCoast_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_below",
+    "role": "init",
+    "file": "maritime/movingSpeed_below__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMovMin_LtMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_below",
+    "role": "term",
+    "file": "maritime/movingSpeed_below__term.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_above",
+    "role": "init",
+    "file": "maritime/movingSpeed_above__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_above",
+    "role": "term",
+    "file": "maritime/movingSpeed_above__term.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_normal",
+    "role": "init",
+    "file": "maritime/movingSpeed_normal__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMin_LtMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_normal",
+    "role": "term",
+    "file": "maritime/movingSpeed_normal__term.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "tuggingSpeed_true",
+    "role": "init",
+    "file": "maritime/tuggingSpeed_true__init.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrTugMin_LeTugMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "tuggingSpeed_true",
+    "role": "term",
+    "file": "maritime/tuggingSpeed_true__term.txt",
+    "n_vars": 4,
+    "size": 13,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrTugMax",
+      "velocity_GrTugMin_LeTugMax",
+      "velocity_LtTugMin"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "person_true",
+    "role": "matrix_B",
+    "file": "caviar/person_true__matrix_B.txt",
+    "n_vars": 5,
+    "size": 15,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt",
+      "active",
+      "disappear",
+      "running",
+      "walking"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "person_true",
+    "role": "matrix_C",
+    "file": "caviar/person_true__matrix_C.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt",
+      "active",
+      "disappear",
+      "running",
+      "walking"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "fighting_true",
+    "role": "matrix_B",
+    "file": "caviar/fighting_true__matrix_B.txt",
+    "n_vars": 6,
+    "size": 7,
+    "max_abs_err_vs_tensor": 2.7755575615628914e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_1",
+      "close_fightDist_true",
+      "disappear_1",
+      "disappear_2",
+      "inactive_2",
+      "person_true_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "fighting_true",
+    "role": "matrix_C",
+    "file": "caviar/fighting_true__matrix_C.txt",
+    "n_vars": 11,
+    "size": 336,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_1",
+      "close_fightDist_false",
+      "close_fightDist_true",
+      "disappear_1",
+      "disappear_2",
+      "inactive_2",
+      "person_true_2",
+      "running_1",
+      "running_2",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "meeting_true",
+    "role": "matrix_B",
+    "file": "caviar/meeting_true__matrix_B.txt",
+    "n_vars": 10,
+    "size": 14,
+    "max_abs_err_vs_tensor": 4.716279450311944e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_2",
+      "active_1",
+      "active_2",
+      "close_interactDist_true",
+      "disappear_1",
+      "disappear_2",
+      "inactive_1",
+      "person_true_1",
+      "person_true_2",
+      "running_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "meeting_true",
+    "role": "matrix_C",
+    "file": "caviar/meeting_true__matrix_C.txt",
+    "n_vars": 15,
+    "size": 1353,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "abrupt_1",
+      "abrupt_2",
+      "active_1",
+      "active_2",
+      "close_interactDist_true",
+      "close_meetDist_false",
+      "disappear_1",
+      "disappear_2",
+      "inactive_1",
+      "person_true_1",
+      "person_true_2",
+      "running_1",
+      "running_2",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "moving_true",
+    "role": "matrix_B",
+    "file": "caviar/moving_true__matrix_B.txt",
+    "n_vars": 6,
+    "size": 7,
+    "max_abs_err_vs_tensor": 1.3877787807814457e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "close_moveDist_true",
+      "disappear_1",
+      "disappear_2",
+      "orientation_true",
+      "walking_1",
+      "walking_2"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "leaving_object_true",
+    "role": "matrix_B",
+    "file": "caviar/leaving_object_true__matrix_B.txt",
+    "n_vars": 5,
+    "size": 6,
+    "max_abs_err_vs_tensor": 2.7755575615628914e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "appear_2",
+      "close_leaveDist_true",
+      "disappear_2",
+      "inactive_2",
+      "person_true_1"
+    ]
+  },
+  {
+    "dataset": "caviar",
+    "fluent": "leaving_object_true",
+    "role": "matrix_C",
+    "file": "caviar/leaving_object_true__matrix_C.txt",
+    "n_vars": 5,
+    "size": 18,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "appear_2",
+      "close_leaveDist_true",
+      "disappear_2",
+      "inactive_2",
+      "person_true_1"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_fishing_true",
+    "role": "matrix_B",
+    "file": "maritime/withinArea_fishing_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_fishing"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_fishing_true",
+    "role": "matrix_C",
+    "file": "maritime/withinArea_fishing_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_fishing",
+      "gap_start",
+      "leavesArea_fishing"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast_true",
+    "role": "matrix_B",
+    "file": "maritime/withinArea_nearCoast_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast_true",
+    "role": "matrix_C",
+    "file": "maritime/withinArea_nearCoast_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast",
+      "gap_start",
+      "leavesArea_nearCoast"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast5k_true",
+    "role": "matrix_B",
+    "file": "maritime/withinArea_nearCoast5k_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast5k"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearCoast5k_true",
+    "role": "matrix_C",
+    "file": "maritime/withinArea_nearCoast5k_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearCoast5k",
+      "gap_start",
+      "leavesArea_nearCoast5k"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearPorts_true",
+    "role": "matrix_B",
+    "file": "maritime/withinArea_nearPorts_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearPorts"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "withinArea_nearPorts_true",
+    "role": "matrix_C",
+    "file": "maritime/withinArea_nearPorts_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "entersArea_nearPorts",
+      "gap_start",
+      "leavesArea_nearPorts"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_nearPorts",
+    "role": "matrix_B",
+    "file": "maritime/gap_nearPorts__matrix_B.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_nearPorts",
+    "role": "matrix_C",
+    "file": "maritime/gap_nearPorts__matrix_C.txt",
+    "n_vars": 2,
+    "size": 5,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_end",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_farFromPorts",
+    "role": "matrix_B",
+    "file": "maritime/gap_farFromPorts__matrix_B.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "gap_farFromPorts",
+    "role": "matrix_C",
+    "file": "maritime/gap_farFromPorts__matrix_C.txt",
+    "n_vars": 2,
+    "size": 5,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_end",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_nearPorts",
+    "role": "matrix_B",
+    "file": "maritime/stopped_nearPorts__matrix_B.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "stop_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_nearPorts",
+    "role": "matrix_C",
+    "file": "maritime/stopped_nearPorts__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "stop_end",
+      "stop_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_farFromPorts",
+    "role": "matrix_B",
+    "file": "maritime/stopped_farFromPorts__matrix_B.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 5.551115123125783e-17,
+    "ddnnf_valid": true,
+    "variables": [
+      "stop_start",
+      "withinArea_nearPorts_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "stopped_farFromPorts",
+    "role": "matrix_C",
+    "file": "maritime/stopped_farFromPorts__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "stop_end",
+      "stop_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "lowSpeed_true",
+    "role": "matrix_B",
+    "file": "maritime/lowSpeed_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "slow_motion_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "lowSpeed_true",
+    "role": "matrix_C",
+    "file": "maritime/lowSpeed_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "slow_motion_end",
+      "slow_motion_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "changingSpeed_true",
+    "role": "matrix_B",
+    "file": "maritime/changingSpeed_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "change_in_speed_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "changingSpeed_true",
+    "role": "matrix_C",
+    "file": "maritime/changingSpeed_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "change_in_speed_end",
+      "change_in_speed_start",
+      "gap_start"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "highSpeedNearCoast_true",
+    "role": "matrix_B",
+    "file": "maritime/highSpeedNearCoast_true__matrix_B.txt",
+    "n_vars": 2,
+    "size": 3,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrHcNCMax",
+      "withinArea_nearCoast_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "highSpeedNearCoast_true",
+    "role": "matrix_C",
+    "file": "maritime/highSpeedNearCoast_true__matrix_C.txt",
+    "n_vars": 3,
+    "size": 9,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrHcNCMax",
+      "velocity_LtHcNCMax",
+      "withinArea_nearCoast_true"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_below",
+    "role": "matrix_B",
+    "file": "maritime/movingSpeed_below__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMovMin_LtMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_below",
+    "role": "matrix_C",
+    "file": "maritime/movingSpeed_below__matrix_C.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_above",
+    "role": "matrix_B",
+    "file": "maritime/movingSpeed_above__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_above",
+    "role": "matrix_C",
+    "file": "maritime/movingSpeed_above__matrix_C.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_normal",
+    "role": "matrix_B",
+    "file": "maritime/movingSpeed_normal__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrMin_LtMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "movingSpeed_normal",
+    "role": "matrix_C",
+    "file": "maritime/movingSpeed_normal__matrix_C.txt",
+    "n_vars": 5,
+    "size": 17,
+    "max_abs_err_vs_tensor": 1.1102230246251565e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrMax",
+      "velocity_GrMin_LtMax",
+      "velocity_GrMovMin_LtMin",
+      "velocity_LtMovMin"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "tuggingSpeed_true",
+    "role": "matrix_B",
+    "file": "maritime/tuggingSpeed_true__matrix_B.txt",
+    "n_vars": 1,
+    "size": 1,
+    "max_abs_err_vs_tensor": 0.0,
+    "ddnnf_valid": true,
+    "variables": [
+      "velocity_GrTugMin_LeTugMax"
+    ]
+  },
+  {
+    "dataset": "maritime",
+    "fluent": "tuggingSpeed_true",
+    "role": "matrix_C",
+    "file": "maritime/tuggingSpeed_true__matrix_C.txt",
+    "n_vars": 4,
+    "size": 13,
+    "max_abs_err_vs_tensor": 2.220446049250313e-16,
+    "ddnnf_valid": true,
+    "variables": [
+      "gap_start",
+      "velocity_GrTugMax",
+      "velocity_GrTugMin_LeTugMax",
+      "velocity_LtTugMin"
+    ]
+  }
+]

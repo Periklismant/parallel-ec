@@ -1,0 +1,1 @@
+(n_velocity_GrHcNCMax * n_velocity_LtHcNCMax * withinArea_nearCoast_true)

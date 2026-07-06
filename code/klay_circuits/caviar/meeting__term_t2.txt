@@ -1,0 +1,1 @@
+(abrupt_1 + (n_abrupt_1 * ((close_meetDist_false * (running_1 + (n_running_1 * (walking_1 + (n_walking_1 * walking_2))))) + (n_close_meetDist_false * running_1))))
