@@ -1707,7 +1707,7 @@ if __name__ == "__main__":
     # REAL_DATA_DIR, or pass data_dir=... to the wrappers).
 
     # CAVIAR: crisp Boolean inertia (rows 10 / 100, N=26452 -- fits dense easily).
-    run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
+    #run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/real/full")
 
     # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
     # bound them with max_bytes (over-large configs are skipped by the guards). The

@@ -11,7 +11,7 @@ def load_decls(path):
     return ns["declarations"]
 def aspolys(x): return x if isinstance(x, tuple) else (x,)
 
-ROOT = "/home/claude/klay_export/circuits"
+ROOT = "/home/periklis/frameworks/parallel-ec/data/circuits"
 if os.path.exists(ROOT): shutil.rmtree(ROOT)
 manifest = []
 

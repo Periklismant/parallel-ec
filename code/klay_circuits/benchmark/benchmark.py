@@ -2,7 +2,8 @@ import os, sys, json, time, statistics, warnings
 warnings.filterwarnings("ignore")
 import numpy as np
 from scipy import sparse as sp
-sys.path.insert(0, "/home/claude/klay_export")
+sys.path.insert(0, "/home/periklis/frameworks/parallel-ec/data/circuits")
+
 import jax, jax.numpy as jnp
 import user_verify as U
 import klay_eval as K

@@ -1,0 +1,1 @@
+(close_interactDist_true * person_true_2 * (active_1 + (n_active_1 * n_active_2 * inactive_1 * person_true_1)))

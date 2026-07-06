@@ -1,0 +1,1 @@
+(abrupt_1 * close_fightDist_true * n_disappear_1 * n_disappear_2 * n_inactive_2 * person_true_2)
