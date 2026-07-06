@@ -1412,6 +1412,7 @@ def _auto_n_values(N_max, n_steps=1, n_min=256):
     #if len(vals) > n_steps:
     #    idx = np.linspace(0, len(vals) - 1, n_steps).round().astype(int)
     #    vals = sorted({vals[i] for i in idx})
+    print(vals)
     return vals
 
 
@@ -1781,7 +1782,7 @@ if __name__ == "__main__":
     # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
     # explicit path to run_real_sweep). Examples:
     #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
-    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies", dataset_label="brest", kind="prob_nolog", chunk_selection="largest")
+    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies", dataset_label="brest", kind="prob_nolog", chunk_selection="largest", n_values=[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072])
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
