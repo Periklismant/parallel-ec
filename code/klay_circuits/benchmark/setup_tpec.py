@@ -4,9 +4,9 @@ import os, sys, csv, warnings
 warnings.filterwarnings("ignore")
 
 def setup_window(example='c', dataset='smooth', window_index=0, window_size=None):
-    TP = "/home/claude/Tensor-pEC-code/Tensor-pEC"
+    TP = "/home/periklis/frameworks/parallel-ec/code/Tensor-pEC"
     examples = {'c': 'caviar', 'm': 'maritime'}
-    EX = f"/home/claude/Tensor-pEC-code/examples/{examples[example]}"
+    EX = f"/home/periklis/frameworks/parallel-ec/code/Tensor-pEC_examples/{examples[example]}"
     os.chdir(TP)
     for p in (TP, EX):
         if p not in sys.path: sys.path.insert(0, p)

@@ -2,17 +2,26 @@ import os, sys, json, time, statistics, math, csv as csvmod, warnings, gc
 warnings.filterwarnings("ignore")
 import numpy as np
 from scipy import sparse as sp
-sys.path.insert(0, "/home/claude/klay_export")
+KLAY_EXPORT_PATH = "/home/periklis/frameworks/parallel-ec/data/klay_export"
+sys.path.insert(0, KLAY_EXPORT_PATH)
 import jax, jax.numpy as jnp
+
+print("JAX version:", jax.__version__)
+print("JAX default backend:", jax.default_backend())
+print("JAX devices:", jax.devices())
+print("JAX local devices:", jax.local_devices())
+
 import user_verify as U
 import klay_eval as K
 from setup_tpec import setup_window
 
+
 EXAMPLE = sys.argv[1]; DATASET = sys.argv[2]; WRITE_HEADER = (sys.argv[3] == "header")
 T_LIST = [2**k for k in range(8, 18)]          # 256 ... 131072
-CSVP = "/home/claude/klay_export/scaling_results.csv"
+CSVP = f"{KLAY_EXPORT_PATH}/scaling_results.csv"
 ds_name = {'c': 'caviar', 'm': 'maritime'}[EXAMPLE]
-CIRC = f"/mnt/user-data/outputs/klay_circuits/{ds_name}"
+CIRCUITS_PATH= "/home/periklis/frameworks/parallel-ec/data/circuits"
+CIRC = f"{CIRCUITS_PATH}/{ds_name}"
 
 # ---- real engine state once; keep ORIGINAL (T0) matrices to re-tile from ----
 src, app, definitions, er = setup_window(EXAMPLE, DATASET, 0)
@@ -22,7 +31,7 @@ joinkey = {"_".join(k): k for k in decls}
 orig_ev = {k: inst.matrix.copy() for k, inst in src.sev.instances.items()}
 orig_fl = {k: inst.matrix.copy() for k, inst in src.simple.instances.items()}
 
-manifest = json.load(open("/mnt/user-data/outputs/klay_circuits/manifest.json"))
+manifest = json.load(open(f"{CIRCUITS_PATH}/manifest.json"))
 by_fvp = {}
 for m in manifest:
     if m["dataset"] != ds_name or m["role"] not in ("matrix_B", "matrix_C"): continue

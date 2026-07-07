@@ -2,7 +2,8 @@ import os, sys, json, time, statistics, warnings
 warnings.filterwarnings("ignore")
 import numpy as np
 from scipy import sparse as sp
-sys.path.insert(0, "/home/periklis/frameworks/parallel-ec/data/circuits")
+DATA_PREFIX = "/home/periklis/frameworks/parallel-ec/data"
+sys.path.insert(0, f"{DATA_PREFIX}/circuits")
 
 import jax, jax.numpy as jnp
 import user_verify as U
@@ -11,8 +12,8 @@ from setup_tpec import setup_window
 
 EXAMPLE = sys.argv[1] if len(sys.argv) > 1 else 'c'
 DATASET = sys.argv[2] if len(sys.argv) > 2 else 'smooth'
-CIRC = {'c': "/mnt/user-data/outputs/klay_circuits/caviar",
-        'm': "/mnt/user-data/outputs/klay_circuits/maritime"}[EXAMPLE]
+CIRC = {'c': f"{DATA_PREFIX}/circuits/caviar",
+        'm': f"{DATA_PREFIX}/circuits/maritime"}[EXAMPLE]
 
 # ---- 1. real Tensor-pEC state (same data/config as run-exps.py) ----
 src, app, definitions, er = setup_window(EXAMPLE, DATASET, 0)
@@ -51,7 +52,7 @@ def fvp_key_from_fluent(fluent_name):
     raise KeyError(fluent_name)
 
 # ---- 2. gather circuits from the manifest (matrix_B & matrix_C per FVP) ----
-manifest = json.load(open("/mnt/user-data/outputs/klay_circuits/manifest.json"))
+manifest = json.load(open(f"{DATA_PREFIX}/circuits/manifest.json"))
 ds_name = {'c': 'caviar', 'm': 'maritime'}[EXAMPLE]
 by_fvp = {}
 for m in manifest:

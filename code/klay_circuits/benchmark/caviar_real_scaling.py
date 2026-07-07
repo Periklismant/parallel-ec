@@ -2,12 +2,12 @@ import os, sys, json, time, statistics, math, csv as csvmod, warnings, gc
 warnings.filterwarnings("ignore")
 import numpy as np
 from scipy import sparse as sp
-sys.path.insert(0, "/home/claude/klay_export")
+sys.path.insert(0, "/home/periklis/frameworks/parallel-ec/data/klay_export")
 import jax, jax.numpy as jnp
 import user_verify as U, klay_eval as K
 from setup_tpec import setup_window
 
-EX="/home/claude/Tensor-pEC-code/examples/caviar"
+EX="/home/periklis/frameworks/parallel-ec/code/Tensor-pEC_examples/caviar"
 # full-span window so the base has the REAL 26k distinct timesteps
 last=max(int(r[1]) for r in csvmod.reader(open(f"{EX}/datasets/smooth/smooth.csv"), delimiter='|') if len(r)>=2)
 Wfull=((last//40)+2)*40
@@ -18,7 +18,7 @@ orig_ev={k:i.matrix.copy() for k,i in src.sev.instances.items()}
 orig_fl={k:i.matrix.copy() for k,i in src.simple.instances.items()}
 print(f"REAL caviar data: dim1={dim1} entities, T0={T0} distinct timesteps (no tiling needed up to T0)")
 
-manifest=json.load(open("/mnt/user-data/outputs/klay_circuits/manifest.json"))
+manifest=json.load(open("/home/periklis/frameworks/parallel-ec/data/circuits/manifest.json"))
 by_fvp={}
 for m in manifest:
     if m["dataset"]=="caviar" and m["role"] in ("matrix_B","matrix_C"):
@@ -70,7 +70,7 @@ for T in T_LIST:
         tp.append(tscipy(lambda: holds(open0[nd],tq[nd]),wu,rp))
         tcirc=0.0
         for role in ("matrix_B","matrix_C"):
-            txt=open(os.path.join("/mnt/user-data/outputs/klay_circuits/caviar",by_fvp[fl][role]["file"].split("/")[-1])).read().strip()
+            txt=open(os.path.join("/home/periklis/frameworks/parallel-ec/data/circuits/caviar",by_fvp[fl][role]["file"].split("/")[-1])).read().strip()
             root=U.parse_expression(txt); vrs=sorted(U.scope(root))
             flat=jnp.stack([jnp.asarray(leaf(v,nd),dtype=jnp.float32) for v in vrs],-1).reshape((-1,len(vrs)))
             bfn,backend=K.make_batched_func(root,vrs)
@@ -81,5 +81,5 @@ for T in T_LIST:
     rows.append([dim1,T,int(real),a.mean()*1e3,a.std(ddof=1)*1e3,b.mean()*1e3,b.std(ddof=1)*1e3])
     print(f"{T:7d} {'real' if real else 'tiled':6s} {a.mean()*1e3:11.3f} ± {a.std(ddof=1)*1e3:7.3f}      {b.mean()*1e3:11.4f} ± {b.std(ddof=1)*1e3:7.4f}")
     jax.clear_caches(); gc.collect()
-json.dump(rows, open("/home/claude/klay_export/caviar_real_scaling.json","w"))
+json.dump(rows, open("/home/periklis/frameworks/parallel-ec/data/klay_export/caviar_real_scaling.json","w"))
 print("backend:", backend)
