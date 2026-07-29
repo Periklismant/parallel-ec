@@ -6,9 +6,10 @@ warnings.filterwarnings("ignore")
 def setup_window(example='c', dataset='smooth', window_index=0, window_size=None):
     TP = "/home/periklis/frameworks/parallel-ec/code/Tensor-pEC"
     examples = {'c': 'caviar', 'm': 'maritime'}
-    EX = f"/home/periklis/frameworks/parallel-ec/code/Tensor-pEC_examples/{examples[example]}"
+    EX = f"/home/periklis/frameworks/parallel-ec/data/prob_events/{examples[example]}"
+    TENSOR_PEC_FILES_PATH = f"/home/periklis/frameworks/parallel-ec/code/Tensor-pEC_examples/{examples[example]}"
     os.chdir(TP)
-    for p in (TP, EX):
+    for p in (TP, EX, TENSOR_PEC_FILES_PATH):
         if p not in sys.path: sys.path.insert(0, p)
     import importlib
     import src
@@ -21,7 +22,8 @@ def setup_window(example='c', dataset='smooth', window_index=0, window_size=None
     start0, W = times[example]
     if window_size is not None: W = window_size
     step = W
-    cand=[f"{EX}/datasets/{dataset}/{dataset}.csv", f"{EX}/datasets/{dataset}.csv"]
+    cand=[f"{EX}/{dataset}/{dataset}.csv", f"{EX}/{dataset}.csv"]
+    print(cand)
     inputFile = next(c for c in cand if os.path.exists(c))
 
     er = src.ER(W, step, clock, dynamic_grounding, fos)
@@ -40,6 +42,7 @@ def setup_window(example='c', dataset='smooth', window_index=0, window_size=None
         app.dg(); er.__updateParams__(tensors_dim)
     src.sev.__finalize__()
     er.__run__(cachingOrder, app.declarations, definitions, linear)
+    print(er)
     data.close()
     return src, app, definitions, er
 

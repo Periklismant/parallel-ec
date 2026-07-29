@@ -40,6 +40,17 @@ from typing import Callable, NamedTuple
 import jax
 import jax.numpy as jnp
 from jax import lax
+
+NT = os.environ.get("TPEC_THREADS") or str(os.cpu_count())   # e.g. "32"
+for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+          "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    os.environ[v] = NT
+
+
+print("NT:")
+print(NT)
+
+
 import numpy as np
 
 # Floating dtype for the probabilistic kernels. For very long windows, switch to
@@ -338,11 +349,14 @@ _TENSOR_EC_IMPORT_ERROR = None
 
 LINEAR_FLAG_TENSOREC = False
 
+_os.environ["TENSOR_EC_DIR"] = "./Tensor-EC"
+
 
 def _locate_tensor_ec():
     """Return an absolute path to a Tensor-EC directory, or None."""
     cands = []
     env = _os.environ.get("TENSOR_EC_DIR")
+    print(env)
     if env:
         cands.append(env)
     try:
@@ -1769,7 +1783,7 @@ if __name__ == "__main__":
     # REAL_DATA_DIR, or pass data_dir=... to the wrappers).
 
     # CAVIAR: crisp Boolean inertia (rows 10 / 100, N=26452 -- fits dense easily).
-    # run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
+    run_caviar_real_sweep(chunk_selection="largest", data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
 
     # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
     # bound them with max_bytes (over-large configs are skipped by the guards). The
@@ -1782,15 +1796,17 @@ if __name__ == "__main__":
     # The directory just needs to be named caviar_crisp / brest_crisp (or pass an
     # explicit path to run_real_sweep). Examples:
     #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob", dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
-    run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies", dataset_label="brest", kind="prob_nolog", chunk_selection="largest", n_values=[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072])
+    #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies", dataset_label="brest", kind="prob_nolog", chunk_selection="largest", n_values=[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072])
 
     # Boolean sweep. C=1 is the scalar case; C>1 is the tensor case.
     # N stepped by powers of two so the monotonic per-C skip wastes at most one
     # over-budget run when a configuration (e.g. sequential-on-GPU) gets too slow.
     # max_bytes keeps the largest (N, C) pairs from OOMing a 24 GB GPU.
-
-    #C_values = [2**i for i in range(1,15)] 
-    #N_values = [2**i for i in range(10,33)]
+    
+    '''
+    C_values = [2**i for i in range(1,15)] 
+    N_values = [2**i for i in range(10,33)]
+    '''
     
     '''
     run_sweep(

@@ -63,9 +63,11 @@ def make_batched_func(root, variables):
     var_to_id = {v: i + 1 for i, v in enumerate(variables)}
     try:
         import klay  # noqa
+        print("IMPORT KLAY SUCCEEDED")
         circuit = build_klay_circuit(root, var_to_id)
         single = circuit.to_jax_function(semiring="real")
         return jax.jit(jax.vmap(single)), "klay"
     except Exception:
+        print("IMPORT KLAY FAILED")
         single = build_jax_single_func(root, var_to_id)
         return jax.jit(jax.vmap(single)), "jax-interp"
