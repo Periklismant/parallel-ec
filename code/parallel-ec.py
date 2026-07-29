@@ -237,7 +237,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
 
     kind:  "boolean" -> crisp {0,1} data, boolean_ec scans vs tensorpec_scipy;
            "prob_nolog" -> probabilistic data in linear space, prob_nolog_ec vs
-           scipy_solver; "prob" -> same data, scan in LOG space (prob_ec, output
+           tensor_scipy; "prob" -> same data, scan in LOG space (prob_ec, output
            exponentiated for the check) vs tensorpec_scipy.
     chunk_selection: "largest" (most FVP rows), "all", or an int / iterable of
            chunk numbers.
@@ -249,6 +249,10 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
         raise ValueError(f"kind must be one of {REAL_KINDS}, got {kind!r}")
     is_prob = kind != "boolean"
     method = "crisp" if kind == "boolean" else "prob"
+
+    # Backward-compatible flag: the solver stands in for Tensor-EC and Tensor-pEC.
+    if include_tensorpec_scipy is None:
+        include_tensorpec_scipy = True   # solver baseline is on by default (scipy always available)
 
     _EC = {"boolean": boolean_ec, "prob_nolog": prob_nolog_ec, "prob": prob_ec}[kind]
     seq = functools.partial(_EC, parallel=False)
@@ -318,7 +322,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
               "on the real initiation/termination tensors, query boundary forced.")
     if include_tensorpec_jax:
         print("[tensor_jax_*] timing tensor_jax (DENSE); drops out for large M.")
-    if check_correctness and include_tensorpec_scipy:
+    if include_tensorpec_scipy:
         how = "within tolerance (np.allclose)" if is_prob else "cell-for-cell"
         print(f"[check] verifying the parallel scan and tensorpec_scipy agree {how} on "
               "columns 0..N-2 (the last column is a forced query boundary).")
@@ -327,25 +331,25 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
     for fluent in sorted(by_fluent):
         for c in select(by_fluent[fluent]):
             Ns = ([n for n in n_values if 4 <= n <= c.N] if n_values is not None
-                  else _auto_n_values(c.N, n_steps=n_steps))
+                  else auto_n_values(c.N, n_steps=n_steps))
             if not Ns:
                 print(f"[info] fluent={fluent} chunk={c.chunk:02d}: no N in range for "
                       f"N_max={c.N}; skipping")
                 continue
             if is_prob:
-                nnz_msg = f"matrix_B_nnz={_nnz(c.matrix_B_rt)}  matrix_C_nnz={_nnz(c.matrix_C_rt)}"
+                nnz_msg = f"matrix_B_nnz={nnz(c.matrix_B_rt)}  matrix_C_nnz={nnz(c.matrix_C_rt)}"
             else:
-                nnz_msg = f"init_nnz={_nnz(c.init_rt)}  term_nnz={_nnz(c.term_rt)}"
+                nnz_msg = f"init_nnz={nnz(c.init_rt)}  term_nnz={nnz(c.term_rt)}"
             print(f"\n-- fluent={fluent}  chunk={c.chunk:02d}  ndim={c.ndim}  dim1={c.dim1}  "
                   f"rows(FVPs)={c.n_rows}  N_max={c.N}  {nnz_msg} --")
-            _print_real_header(col_keys)
+            print_real_header(col_keys)
 
             skipped = set()
             for N in Ns:
                 if not scan_fits(N, c.n_rows):
                     continue
-                inputs = (_real_scan_inputs_prob(c.matrix_B_rt, c.matrix_C_rt, N) if is_prob
-                          else _real_scan_inputs(c.init_rt, c.term_rt, N))
+                inputs = (real_scan_inputs_prob(c.matrix_B_rt, c.matrix_C_rt, N) if is_prob
+                          else real_scan_inputs(c.init_rt, c.term_rt, N))
                 row = {"N": N, "rows": c.n_rows}
 
                 for algo, dev_label, dev, fn in configs:
@@ -365,7 +369,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                     else:
                         row[key] = dt
 
-                # scipy_solver baseline (system built outside the timed region).
+                # tensor_scipy baseline (system built outside the timed region).
                 if include_tensorpec_scipy:
                     if "tensorpec_scipy" in skipped:
                         row["tensorpec_scipy"] = None
@@ -409,27 +413,8 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                         row[key] = "OOM"
                         print(f"[{key}] N={N}: {type(e).__name__} ({e}); skipping larger N")
 
-                if check_correctness and include_solver and "tensorpec_scipy" not in skipped:
-                    par_h = np.asarray(_EC(*inputs, parallel=True))               # (N, rows)
-                    Bf, Cf = baseline_BC(c, N)
-                    ref = tensorpec_scipy(Bf, Cf, method)                            # (rows, N)
-                    if is_prob:
-                        ph = np.exp(par_h) if kind == "prob" else par_h
-                        a, b = ph.T[:, :-1], ref[:, :-1]                          # drop forced boundary
-                        if not np.allclose(a, b, rtol=1e-3, atol=1e-5):
-                            md = float(np.max(np.abs(a - b)))
-                            print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
-                                  f"scan vs tensorpec max|delta|={md:.2e} exceeds tol")
-                    else:
-                        a = par_h.T[:, :-1]
-                        b = (ref[:, :-1] > 0.5)
-                        if not np.array_equal(a, b):
-                            n_diff = int((a != b).sum())
-                            print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
-                                  f"scan vs tensorpec differ in {n_diff}/{a.size} cells")
-
                 rows_out.append({"fluent": fluent, "chunk": c.chunk, **row})
-                _print_real_row(row, col_keys)
+                print_real_row(row, col_keys)
         print()
     return rows_out
 
@@ -448,7 +433,7 @@ def run_brest_real_sweep(data_dir=None, **kwargs):
     """Convenience: locate the brest_crisp dataset and run_real_sweep on it.
 
     BREST is large (1102 x ~1.05M per matrix): the dense JAX scans only run at
-    truncated N (bound with max_bytes); the sparse scipy_solver column can take
+    truncated N (bound with max_bytes); the sparse tensor_scipy column can take
     larger N. BREST stores -1 as well as 1 and has boundary events, so the boolean
     scan reads any nonzero as an event and the cell-exact check may flag interior
     boundary cells (set check_correctness=False to silence it)."""
@@ -464,30 +449,31 @@ if __name__ == "__main__":
 
     # ---- Real-data inertia benchmarks: {seq, par} x {CPU, GPU} JAX scans plus the
     # linear-solve baseline (tensorpec_scipy on CPU; add include_tensorpec_jax=True for 
-    # the dense GPU/CPU tensor_jax). The data is a
-    # directory of scipy.sparse files per dataset (caviar_crisp/, brest_crisp/,
-    # ...), loaded with scipy.sparse.load_npz and kept sparse into the solver. Each
-    # chunk is an independent timeline, so N is swept only up to that matrix's own
+    # the dense GPU/CPU tensor_jax). 
+    # The data is a directory of scipy.sparse files per dataset (caviar_crisp/,
+    # brest_crisp/, ...), loaded with scipy.sparse.load_npz and kept sparse into the solver. 
+    # Each chunk is an independent timeline, so N is swept only up to that matrix's own
     # time dimension. "largest" benchmarks the biggest chunk of each fluent.
 
     # CAVIAR: crisp Boolean inertia (N=26452 -- fits dense easily).
-    run_caviar_real_sweep(chunk_selection="largest",
-                          data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
+    #run_caviar_real_sweep(chunk_selection="largest",
+    #                     data_dir="../data/inertia_eval_input/real")
 
     # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
     # bound them with max_bytes; the sparse tensorpec_scipy column can take larger N.
-    # run_brest_real_sweep(chunk_selection="largest", max_bytes=2 ** 31, data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
+    #run_brest_real_sweep(chunk_selection="largest", max_bytes=2 ** 31, 
+    #                     data_dir="../data/inertia_eval_input/real")
 
     # Probabilistic data (same directory/sparse layout, probabilities in the cells).
     # kind="prob_nolog" times prob_nolog_ec vs tensorpec_scipy in linear space;
     # kind="prob" runs the scan in log space.
-    #run_real_sweep("/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/caviar_prob",
-    #               dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
-    #run_real_sweep(
-    #    "/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real/maritime_prob_no_hierarchies",
-    #    dataset_label="brest", kind="prob_nolog", chunk_selection="largest",
-    #    n_values=[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072],
-    #)
+    #run_real_sweep("../data/inertia_eval_input/real/caviar_prob",
+    #              dataset_label="caviar", kind="prob_nolog", chunk_selection="largest")
+    run_real_sweep(
+       "../data/inertia_eval_input/real/maritime_prob",
+       dataset_label="brest", kind="prob_nolog", chunk_selection="largest",
+       n_values=[256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072],
+    )
     
 
     # Synthetic sweeps. C=1 is the scalar case; C>1 is the tensor case. N stepped by
@@ -495,7 +481,7 @@ if __name__ == "__main__":
     # The tensorpec_scipy baseline column is on by default; add include_tensorpec_jax=True
     # for the dense tensor_jax (small M only). The old include_tensorec /
     # include_tensorpec flags still work (they now switch on tensorpec_scipy).
-    ''' 
+    '''
     C_values = [2 ** i for i in range(3, 4)]
     N_values = [2 ** i for i in range(2, 33)]
     

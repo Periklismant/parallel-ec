@@ -35,6 +35,8 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 import numpy as np
+from config import *
+import benchmarking_helpers
 
 import re as _re
 
@@ -43,7 +45,7 @@ def _densify(m):
     return m.toarray() if sp.issparse(m) else np.asarray(m)
 
 
-def _nnz(m):
+def nnz(m):
     """Number of stored nonzeros, for a scipy.sparse matrix or a dense ndarray."""
     return int(m.nnz) if sp.issparse(m) else int(np.count_nonzero(m))
 
@@ -111,7 +113,7 @@ def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
             stem, ext = os.path.splitext(fname)
             if ext.lower() not in (".npy", ".npz"):
                 continue
-            m = _REAL_KEY_RE.match(stem)
+            m = REAL_KEY_RE.match(stem)
             if not m:
                 continue
             fluent = m.group("fluent")
@@ -124,7 +126,7 @@ def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
     else:
         data = np.load(npz_path, allow_pickle=True)
         for key in data.files:
-            m = _REAL_KEY_RE.match(key)
+            m = REAL_KEY_RE.match(key)
             if not m:
                 continue
             fluent = m.group("fluent")
@@ -164,7 +166,7 @@ def load_real_chunks(npz_path, kind="boolean", fluents=None, arities=None):
     return chunks
 
 
-def _real_scan_inputs(init_rt, term_rt, N):
+def real_scan_inputs(init_rt, term_rt, N):
     """(n_rows, N_full) init/term  ->  two bool (N, n_rows) arrays for the scans.
 
     Truncates to the first N time columns, densifies that slice, and transposes to
@@ -175,7 +177,7 @@ def _real_scan_inputs(init_rt, term_rt, N):
     return iota, tau
 
 
-def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
+def real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
     """Real probabilistic matrix_B / matrix_C -> JAX probabilistic scan inputs.
 
     matrix_B is the fresh-initiation term b[t]; matrix_C is the broken-probability
@@ -191,7 +193,7 @@ def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
     return tr(p_iota), tr(p_nu_tau), tr(p_iota_nu_tau)
 
 
-def _auto_n_values(N_max, n_steps=1, n_min=256):
+def auto_n_values(N_max, n_steps=1, n_min=256):
     """Powers of two in [n_min, N_max). N is always clamped to the array's time
     dimension, so it can never exceed N_max."""
     n_min = max(4, min(n_min, N_max))
@@ -203,25 +205,25 @@ def _auto_n_values(N_max, n_steps=1, n_min=256):
     return vals
 
 
-def _print_real_header(col_keys):
-    cols = "".join(f"{k:>{_COL_W}}" for k in col_keys)
-    has_base = _primary_baseline_key(col_keys) is not None
+def print_real_header(col_keys):
+    cols = "".join(f"{k:>{COL_W}}" for k in col_keys)
+    has_base = benchmarking_helpers.primary_baseline_key(col_keys) is not None
     extra = f"{'speedup':>10}" + (f"{'par/solve':>12}" if has_base else "")
     print(f"{'N':>10}{'rows':>8}{cols}{extra}")
-    print("-" * (10 + 8 + _COL_W * len(col_keys) + 10 + (12 if has_base else 0)))
+    print("-" * (10 + 8 + COL_W * len(col_keys) + 10 + (12 if has_base else 0)))
 
 
-def _print_real_row(row, col_keys):
-    cells = "".join(f"{_ms(row[k]):>{_COL_W}}" for k in col_keys)
+def print_real_row(row, col_keys):
+    cells = "".join(f"{benchmarking_helpers._ms(row[k]):>{COL_W}}" for k in col_keys)
     seqs = [row[k].mean for k in col_keys
-            if k.startswith("seq") and isinstance(row.get(k), Timing) and math.isfinite(row[k].mean)]
+            if k.startswith("seq") and isinstance(row.get(k), benchmarking_helpers.Timing) and math.isfinite(row[k].mean)]
     pars = [row[k].mean for k in col_keys
-            if k.startswith("par") and isinstance(row.get(k), Timing) and math.isfinite(row[k].mean)]
+            if k.startswith("par") and isinstance(row.get(k), benchmarking_helpers.Timing) and math.isfinite(row[k].mean)]
     extra = f"{(f'{min(seqs) / min(pars):.1f}x' if seqs and pars else '--'):>10}"
-    base_key = _primary_baseline_key(col_keys)
+    base_key = benchmarking_helpers.primary_baseline_key(col_keys)
     if base_key is not None:
         base = row.get(base_key)
-        base_ok = isinstance(base, Timing) and math.isfinite(base.mean)
+        base_ok = isinstance(base, benchmarking_helpers.Timing) and math.isfinite(base.mean)
         extra += f"{(f'{base.mean / min(pars):.1f}x' if (base_ok and pars) else '--'):>12}"
     print(f"{row['N']:>10}{row['rows']:>8}{cells}{extra}")
 

@@ -12,7 +12,7 @@ from jax import lax
 import numpy as np
 from config import *
 
-__all__ = ["_device", "_print_header", "_bench", "_bench_callable", "_print_row"]
+__all__ = ["_device", "_print_header", "_bench", "_bench_callable", "_print_row", "_ms"]
 
 # ===========================================================================
 # Saving generated inputs to .npz (one subfolder per (N, C) pair)
@@ -122,10 +122,6 @@ def _bench_callable(run, n_warmup=5, n_repeat=30, budget=TIME_BUDGET_S, block=Fa
     return Timing(mean, std)
 
 
-# Width of each timing column; wide enough for the "mean +- std" cells below.
-_COL_W = 24
-
-
 def _ms(t):
     """Format a Timing (or a status string / None) as 'mean +- std' in ms."""
     if isinstance(t, str):
@@ -140,7 +136,7 @@ def _baseline_keys_present(col_keys):
     return [k for k in ("tensorpec_scipy", "tensorpec_jax_cpu", "tensorpec_jax_gpu") if k in col_keys]
 
 
-def _primary_baseline_key(col_keys):
+def primary_baseline_key(col_keys):
     """The column used for the par/solve ratio: prefer scipy, else the first
     available solver column."""
     bks = _baseline_keys_present(col_keys)
@@ -150,22 +146,22 @@ def _primary_baseline_key(col_keys):
 
 
 def _print_header(col_keys):
-    cols = "".join(f"{k:>{_COL_W}}" for k in col_keys)
-    has_base = _primary_baseline_key(col_keys) is not None
+    cols = "".join(f"{k:>{COL_W}}" for k in col_keys)
+    has_base = primary_baseline_key(col_keys) is not None
     extra = f"{'speedup':>10}" + (f"{'par/solve':>12}" if has_base else "")
     print(f"{'N':>12}{'C':>6}{cols}{extra}")
-    print("-" * (12 + 6 + _COL_W * len(col_keys) + 10 + (12 if has_base else 0)))
+    print("-" * (12 + 6 + COL_W * len(col_keys) + 10 + (12 if has_base else 0)))
 
 
 def _print_row(row, col_keys):
-    cells = "".join(f"{_ms(row[k]):>{_COL_W}}" for k in col_keys)
+    cells = "".join(f"{_ms(row[k]):>{COL_W}}" for k in col_keys)
     seqs = [row[k].mean for k in col_keys
             if k.startswith("seq") and isinstance(row.get(k), Timing) and math.isfinite(row[k].mean)]
     pars = [row[k].mean for k in col_keys
             if k.startswith("par") and isinstance(row.get(k), Timing) and math.isfinite(row[k].mean)]
     speed = f"{min(seqs) / min(pars):.1f}x" if seqs and pars else "--"
     extra = f"{speed:>10}"
-    base_key = _primary_baseline_key(col_keys)
+    base_key = primary_baseline_key(col_keys)
     if base_key is not None:
         base = row.get(base_key)
         base_ok = isinstance(base, Timing) and math.isfinite(base.mean)
