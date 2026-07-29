@@ -38,9 +38,6 @@ import numpy as np
 
 import re as _re
 
-_REAL_KEY_RE = _re.compile(
-    r"^(?P<fluent>.+)_(?P<kind>initiation|termination|matrix_B|matrix_C)_chunk_(?P<chunk>\d+)$")
-
 def _densify(m):
     """Return a dense 2-D float ndarray from a scipy.sparse matrix or an ndarray."""
     return m.toarray() if sp.issparse(m) else np.asarray(m)
@@ -178,9 +175,6 @@ def _real_scan_inputs(init_rt, term_rt, N):
     return iota, tau
 
 
-_NP_PROB = np.float32   # host dtype mirroring _PROB_DTYPE (jnp.float32) for the scans
-
-
 def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
     """Real probabilistic matrix_B / matrix_C -> JAX probabilistic scan inputs.
 
@@ -188,11 +182,11 @@ def _real_scan_inputs_prob(matrix_B_rt, matrix_C_rt, N):
     term c[t] = 1 - a[t]. The scans form a = p_nu_tau - p_iota_nu_tau and
     b = p_iota, so we encode p_iota = matrix_B, p_nu_tau = 1 - matrix_C,
     p_iota_nu_tau = 0  ->  a = 1 - matrix_C, b = matrix_B."""
-    matrix_B = _densify(matrix_B_rt[:, :N]).astype(_NP_PROB)
-    matrix_C = _densify(matrix_C_rt[:, :N]).astype(_NP_PROB)
+    matrix_B = _densify(matrix_B_rt[:, :N]).astype(NP_PROB)
+    matrix_C = _densify(matrix_C_rt[:, :N]).astype(NP_PROB)
     p_iota = matrix_B
     p_nu_tau = 1.0 - matrix_C
-    p_iota_nu_tau = np.zeros_like(p_iota, dtype=_NP_PROB)
+    p_iota_nu_tau = np.zeros_like(p_iota, dtype=NP_PROB)
     tr = lambda a: np.ascontiguousarray(a.T)
     return tr(p_iota), tr(p_nu_tau), tr(p_iota_nu_tau)
 
@@ -232,10 +226,9 @@ def _print_real_row(row, col_keys):
     print(f"{row['N']:>10}{row['rows']:>8}{cells}{extra}")
 
 
-_REAL_KINDS = ("boolean", "prob_nolog", "prob")
 
 
-def _locate_real_npz(name, data_dir=None):
+def locate_real_npz(name, data_dir=None):
     """Find a real dataset by base name: a DIRECTORY `name/` (current per-file
     scipy.sparse format) or a legacy `name` / `name.npz` archive."""
     roots = []

@@ -245,8 +245,8 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
            dimension; default auto-picks powers of two.
     include_tensorpec_scipy: tensorpec_scipy baseline column ("tensorpec_scipy"). Default True.
     include_tensorpec_jax: also the dense tensor_jax baseline ("tensorpec_jax_cpu/gpu")."""
-    if kind not in _REAL_KINDS:
-        raise ValueError(f"kind must be one of {_REAL_KINDS}, got {kind!r}")
+    if kind not in REAL_KINDS:
+        raise ValueError(f"kind must be one of {REAL_KINDS}, got {kind!r}")
     is_prob = kind != "boolean"
     method = "crisp" if kind == "boolean" else "prob"
 
@@ -272,7 +272,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                 jax_solve_devs.append((dev_label, dev))
                 col_keys.append(f"tensorpec_jax_{dev_label}")
 
-    bytes_per_elem = (np.dtype(_NP_PROB).itemsize if is_prob else 1)
+    bytes_per_elem = (np.dtype(NP_PROB).itemsize if is_prob else 1)
     copy_factor = (12 if is_prob else 8)
     def scan_fits(N, n_rows):
         return max_bytes is None or N * n_rows * bytes_per_elem * copy_factor <= max_bytes
@@ -436,7 +436,7 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
 
 def run_caviar_real_sweep(data_dir=None, **kwargs):
     """Convenience: locate the caviar_crisp dataset and run_real_sweep on it."""
-    path = _locate_real_npz("caviar_crisp", data_dir=data_dir)
+    path = locate_real_npz("caviar_crisp", data_dir=data_dir)
     if path is None:
         raise FileNotFoundError(
             "caviar_crisp not found (looked for a caviar_crisp/ directory or "
@@ -452,7 +452,7 @@ def run_brest_real_sweep(data_dir=None, **kwargs):
     larger N. BREST stores -1 as well as 1 and has boundary events, so the boolean
     scan reads any nonzero as an event and the cell-exact check may flag interior
     boundary cells (set check_correctness=False to silence it)."""
-    path = _locate_real_npz("brest_crisp", data_dir=data_dir)
+    path = locate_real_npz("brest_crisp", data_dir=data_dir)
     if path is None:
         raise FileNotFoundError(
             "brest_crisp not found (looked for a brest_crisp/ directory or "
@@ -471,8 +471,8 @@ if __name__ == "__main__":
     # time dimension. "largest" benchmarks the biggest chunk of each fluent.
 
     # CAVIAR: crisp Boolean inertia (N=26452 -- fits dense easily).
-    #run_caviar_real_sweep(chunk_selection="largest",
-    #                      data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
+    run_caviar_real_sweep(chunk_selection="largest",
+                          data_dir="/home/periklis/frameworks/parallel-ec/data/inertia_eval_input/real")
 
     # BREST (1102 x ~1.05M per matrix): the dense scans only run at truncated N, so
     # bound them with max_bytes; the sparse tensorpec_scipy column can take larger N.
@@ -495,7 +495,7 @@ if __name__ == "__main__":
     # The tensorpec_scipy baseline column is on by default; add include_tensorpec_jax=True
     # for the dense tensor_jax (small M only). The old include_tensorec /
     # include_tensorpec flags still work (they now switch on tensorpec_scipy).
-    
+    ''' 
     C_values = [2 ** i for i in range(3, 4)]
     N_values = [2 ** i for i in range(2, 33)]
     
@@ -509,6 +509,7 @@ if __name__ == "__main__":
         include_tensorpec_scipy=True,          # scipy_solver baseline (was include_tensorec=True)
         include_tensorpec_jax=True,    # also the dense tensor_jax (CPU/GPU), small M
     )
+    '''
 
     '''
     run_sweep(
