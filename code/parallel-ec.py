@@ -230,25 +230,21 @@ def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, se
 
 def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                    arities=None, chunk_selection="largest", n_values=None, n_steps=5,
-                   budget=TIME_BUDGET_S, max_bytes=None, include_solver=None,
-                   include_solver_jax=False, include_tensorec=None, check_correctness=True):
+                   budget=TIME_BUDGET_S, max_bytes=None, include_tensorpec_scipy=None,
+                   include_tensorpec_jax=False):
     """Benchmark {seq, par} x {CPU, GPU} JAX scans + the linear-solve
     baseline on REAL data.
 
-    kind:  "boolean" -> crisp {0,1} data, boolean_ec scans vs scipy_solver;
+    kind:  "boolean" -> crisp {0,1} data, boolean_ec scans vs tensorpec_scipy;
            "prob_nolog" -> probabilistic data in linear space, prob_nolog_ec vs
            scipy_solver; "prob" -> same data, scan in LOG space (prob_ec, output
-           exponentiated for the check) vs scipy_solver.
+           exponentiated for the check) vs tensorpec_scipy.
     chunk_selection: "largest" (most FVP rows), "all", or an int / iterable of
            chunk numbers.
     n_values: explicit timeline lengths, each clamped to the chunk's time
            dimension; default auto-picks powers of two.
-    include_solver:     scipy_solver baseline column ("solve_scipy"). Default True.
-    include_solver_jax: also the dense tensor_jax baseline ("solve_jax_cpu/gpu").
-    include_tensorec:   DEPRECATED alias -- if given, it sets include_solver.
-    check_correctness:  verify the parallel scan and the solver agree on columns
-           0..N-2 of each benchmarked (chunk, N) (the last column is a forced
-           query boundary). exact for boolean, np.allclose for the prob kinds."""
+    include_tensorpec_scipy: tensorpec_scipy baseline column ("tensorpec_scipy"). Default True.
+    include_tensorpec_jax: also the dense tensor_jax baseline ("tensorpec_jax_cpu/gpu")."""
     if kind not in _REAL_KINDS:
         raise ValueError(f"kind must be one of {_REAL_KINDS}, got {kind!r}")
     is_prob = kind != "boolean"
@@ -257,10 +253,6 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
     _EC = {"boolean": boolean_ec, "prob_nolog": prob_nolog_ec, "prob": prob_ec}[kind]
     seq = functools.partial(_EC, parallel=False)
     par = functools.partial(_EC, parallel=True)
-
-    # The solver stands in for Tensor-EC (crisp) / Tensor-pEC (prob).
-    if include_solver is None:
-        include_solver = (include_tensorec is None) or bool(include_tensorec)
 
     # (algorithm label, device label, device, fn) for every available device.
     configs = []
@@ -271,14 +263,14 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
         configs.append(("seq", dev_label, dev, seq))
         configs.append(("par", dev_label, dev, par))
     col_keys = [f"{a}_{d}" for (a, d, _, _) in configs]
-    if include_solver:
-        col_keys.append("solve_scipy")
+    if include_tensorpec_scipy:
+        col_keys.append("tensorpec_scipy")
     jax_solve_devs = []
-    if include_solver_jax:
+    if include_tensorpec_jax:
         for dev_label, dev in (("cpu", _device("cpu")), ("gpu", _device("gpu"))):
             if dev is not None:
                 jax_solve_devs.append((dev_label, dev))
-                col_keys.append(f"solve_jax_{dev_label}")
+                col_keys.append(f"tensorpec_jax_{dev_label}")
 
     bytes_per_elem = (np.dtype(_NP_PROB).itemsize if is_prob else 1)
     copy_factor = (12 if is_prob else 8)
@@ -320,15 +312,15 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
     print(f"\n=== {dataset_label} real-data {axiom} inertia sweep "
           f"(kind={kind}, budget {budget}s/config) ===")
     print(f"file: {npz_path}")
-    if include_solver:
+    if include_tensorpec_scipy:
         space = "linear sparse solve" if is_prob else "crisp sparse solve"
         print(f"[tensorpec_scipy] timing the tensorpec_scipy ({space}, CPU/scipy) "
               "on the real initiation/termination tensors, query boundary forced.")
-    if include_solver_jax:
+    if include_tensorpec_jax:
         print("[tensor_jax_*] timing tensor_jax (DENSE); drops out for large M.")
-    if check_correctness and include_solver:
+    if check_correctness and include_tensorpec_scipy:
         how = "within tolerance (np.allclose)" if is_prob else "cell-for-cell"
-        print(f"[check] verifying the parallel scan and scipy_solver agree {how} on "
+        print(f"[check] verifying the parallel scan and tensorpec_scipy agree {how} on "
               "columns 0..N-2 (the last column is a forced query boundary).")
 
     rows_out = []
@@ -374,28 +366,28 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                         row[key] = dt
 
                 # scipy_solver baseline (system built outside the timed region).
-                if include_solver:
-                    if "solve_scipy" in skipped:
-                        row["solve_scipy"] = None
+                if include_tensorpec_scipy:
+                    if "tensorpec_scipy" in skipped:
+                        row["tensorpec_scipy"] = None
                     else:
                         try:
                             Bf, Cf = baseline_BC(c, N)
                             runner = _scipy_solve_runner(Bf, Cf, method)
                             dt = _bench_callable(runner, budget=budget)
                             if math.isinf(dt.mean):
-                                skipped.add("solve_scipy")
-                                row["solve_scipy"] = "TIME"
-                                print(f"[solve_scipy] N={N}: exceeded {budget}s; skipping larger N")
+                                skipped.add("tensorpec_scipy")
+                                row["tensorpec_scipy"] = "TIME"
+                                print(f"[tensorpec_scipy] N={N}: exceeded {budget}s; skipping larger N")
                             else:
-                                row["solve_scipy"] = dt
+                                row["tensorpec_scipy"] = dt
                         except (RuntimeError, MemoryError) as e:
-                            skipped.add("solve_scipy")
-                            row["solve_scipy"] = "OOM"
-                            print(f"[solve_scipy] N={N}: {type(e).__name__} ({e}); skipping larger N")
+                            skipped.add("tensorpec_scipy")
+                            row["tensorpec_scipy"] = "OOM"
+                            print(f"[tensorpec_scipy] N={N}: {type(e).__name__} ({e}); skipping larger N")
 
                 # dense tensor_jax baseline on each device.
                 for dev_label, dev in jax_solve_devs:
-                    key = f"solve_jax_{dev_label}"
+                    key = f"tensorpec_jax_{dev_label}"
                     if key in skipped:
                         row[key] = None
                         continue
@@ -417,24 +409,24 @@ def run_real_sweep(npz_path, dataset_label="real", kind="boolean", fluents=None,
                         row[key] = "OOM"
                         print(f"[{key}] N={N}: {type(e).__name__} ({e}); skipping larger N")
 
-                if check_correctness and include_solver and "solve_scipy" not in skipped:
+                if check_correctness and include_solver and "tensorpec_scipy" not in skipped:
                     par_h = np.asarray(_EC(*inputs, parallel=True))               # (N, rows)
                     Bf, Cf = baseline_BC(c, N)
-                    ref = scipy_solver(Bf, Cf, method)                            # (rows, N)
+                    ref = tensorpec_scipy(Bf, Cf, method)                            # (rows, N)
                     if is_prob:
                         ph = np.exp(par_h) if kind == "prob" else par_h
                         a, b = ph.T[:, :-1], ref[:, :-1]                          # drop forced boundary
                         if not np.allclose(a, b, rtol=1e-3, atol=1e-5):
                             md = float(np.max(np.abs(a - b)))
                             print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
-                                  f"scan vs solver max|delta|={md:.2e} exceeds tol")
+                                  f"scan vs tensorpec max|delta|={md:.2e} exceeds tol")
                     else:
                         a = par_h.T[:, :-1]
                         b = (ref[:, :-1] > 0.5)
                         if not np.array_equal(a, b):
                             n_diff = int((a != b).sum())
                             print(f"[check] WARNING fluent={fluent} chunk={c.chunk:02d} N={N}: "
-                                  f"scan vs solver differ in {n_diff}/{a.size} cells")
+                                  f"scan vs tensorpec differ in {n_diff}/{a.size} cells")
 
                 rows_out.append({"fluent": fluent, "chunk": c.chunk, **row})
                 _print_real_row(row, col_keys)
