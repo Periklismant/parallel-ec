@@ -1,3 +1,16 @@
+from __future__ import annotations
+
+import functools
+import math
+import time
+import os
+from typing import Callable, NamedTuple
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+import numpy as np
+
 
 # ===========================================================================
 # Random inputs (time = leading axis; C=1 gives the scalar / single-FVP case)

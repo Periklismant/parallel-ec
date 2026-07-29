@@ -31,11 +31,17 @@
 # solver then agree cell-for-cell on columns 0..N-2 (the last column is a forced
 # boundary and is excluded from correctness checks).
 
+import jax
+import jax.numpy as jnp
 from scipy import sparse as sp
 from scipy.sparse import linalg as splg
 from jax.scipy import linalg as jlg
 from time import process_time
+import numpy as np
+from config import PROB_DTYPE
 
+
+__all__ = ["_solver_BC_boolean_synth", "_solver_BC_prob_synth", "_force_query_boundary", "_scipy_solve_runner", "_jax_solve_runner"]
 
 def _to_rt(arr_NCC):
     """(N, C, C) array -> dense (C**2, N) float, row = flattened FVP, col = time.
@@ -165,8 +171,8 @@ def _jax_solve_runner(matrix_B_rt, matrix_C_rt, method, device):
     ONCE (untimed); only the triangular solve is timed. DENSE: O(M^2) memory --
     guard the call site with a byte budget."""
     G1, G2, vector_b, shape = _solve_prep(matrix_B_rt, matrix_C_rt)
-    G = jax.device_put(jnp.asarray((G1 + G2).toarray(), _PROB_DTYPE), device)
-    b = jax.device_put(jnp.asarray(vector_b, _PROB_DTYPE), device)
+    G = jax.device_put(jnp.asarray((G1 + G2).toarray(), PROB_DTYPE), device)
+    b = jax.device_put(jnp.asarray(vector_b, PROB_DTYPE), device)
     G.block_until_ready()
     b.block_until_ready()
 

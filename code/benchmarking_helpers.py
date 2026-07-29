@@ -1,3 +1,19 @@
+from __future__ import annotations
+
+import functools
+import math
+import time
+import os
+from typing import Callable, NamedTuple
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+import numpy as np
+from config import *
+
+__all__ = ["_device", "_print_header", "_bench", "_bench_callable", "_print_row"]
+
 # ===========================================================================
 # Saving generated inputs to .npz (one subfolder per (N, C) pair)
 # ===========================================================================
@@ -28,11 +44,6 @@ def _save_inputs(kind, inputs, N, C, data_dir):
 # ===========================================================================
 # Benchmarking
 # ===========================================================================
-
-# Any single configuration whose runtime exceeds this many seconds is skipped,
-# and all larger N (at the same C) are skipped too.
-TIME_BUDGET_S = 10.0
-
 
 def _device(kind):
     """Return the first device of `kind`, or None if that backend is unavailable."""

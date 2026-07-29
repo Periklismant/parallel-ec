@@ -23,6 +23,19 @@
 # NEVER concatenated along time, so the N sweep never exceeds a single matrix's
 # time dimension.
 
+from __future__ import annotations
+
+import functools
+import math
+import time
+import os
+from typing import Callable, NamedTuple
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+import numpy as np
+
 import re as _re
 
 _REAL_KEY_RE = _re.compile(

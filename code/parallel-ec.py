@@ -47,14 +47,12 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 import numpy as np
+from config import *
 from inertia_scans import *
+from synthetic_input_gen import *
 from tensor_methods import *
 from benchmarking_helpers import *
 from real_data_helpers import *
-
-# Floating dtype for the probabilistic kernels. For very long windows, switch to
-# float64 (and call jax.config.update("jax_enable_x64", True) before any array op).
-_PROB_DTYPE = jnp.float32
 
 
 def run_sweep(kind, C_values, N_values, budget=TIME_BUDGET_S, max_bytes=None, seed=0,

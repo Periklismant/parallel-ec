@@ -1,4 +1,16 @@
+from __future__ import annotations
 
+import functools
+import math
+import time
+import os
+from typing import Callable, NamedTuple
+
+import jax
+import jax.numpy as jnp
+from jax import lax
+import numpy as np
+from config import *
 
 # ===========================================================================
 # Semirings
@@ -71,12 +83,12 @@ def _boolean(iota, tau, h0, iota0, tau0, parallel):
 def _prob_nolog(p_iota, p_nu_tau, p_iota_nu_tau,
           ph0, p_iota0, p_nu_tau0, p_iota_nu_tau0, parallel):
     '''Inertia computation for the probabilistic case from iota, nu_tau and iota_nu_tau arrays (eq. 13 via eq. 15)'''
-    p_iota = jnp.asarray(p_iota, _PROB_DTYPE)
-    p_nu_tau = jnp.asarray(p_nu_tau, _PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, _PROB_DTYPE)
+    p_iota = jnp.asarray(p_iota, PROB_DTYPE)
+    p_nu_tau = jnp.asarray(p_nu_tau, PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, PROB_DTYPE)
     a = _shift(p_nu_tau, p_nu_tau0) - _shift(p_iota_nu_tau, p_iota_nu_tau0)
     b = _shift(p_iota, p_iota0)
-    ph0 = jnp.broadcast_to(jnp.asarray(ph0, _PROB_DTYPE), p_iota.shape[1:])
+    ph0 = jnp.broadcast_to(jnp.asarray(ph0, PROB_DTYPE), p_iota.shape[1:])
     return _inertia(a, b, ph0, PROB_NOLOG, parallel)
 
 
@@ -90,14 +102,14 @@ def _prob(p_iota, p_nu_tau, p_iota_nu_tau,
     space. The long product the scan accumulates (and that would underflow in
     linear float) therefore never leaves the log domain. Output is log(ph).
     """
-    p_iota = jnp.asarray(p_iota, _PROB_DTYPE)
-    p_nu_tau = jnp.asarray(p_nu_tau, _PROB_DTYPE)
-    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, _PROB_DTYPE)
+    p_iota = jnp.asarray(p_iota, PROB_DTYPE)
+    p_nu_tau = jnp.asarray(p_nu_tau, PROB_DTYPE)
+    p_iota_nu_tau = jnp.asarray(p_iota_nu_tau, PROB_DTYPE)
     a = _shift(p_nu_tau, p_nu_tau0) - _shift(p_iota_nu_tau, p_iota_nu_tau0)
     b = _shift(p_iota, p_iota0)
     la = jnp.log(jnp.maximum(a, 0.0))   # clamp float noise below 0 -> log = -inf
     lb = jnp.log(b)
-    lph0 = jnp.broadcast_to(jnp.log(jnp.asarray(ph0, _PROB_DTYPE)), p_iota.shape[1:])
+    lph0 = jnp.broadcast_to(jnp.log(jnp.asarray(ph0, PROB_DTYPE)), p_iota.shape[1:])
     return _inertia(la, lb, lph0, PROB, parallel)
 
 
