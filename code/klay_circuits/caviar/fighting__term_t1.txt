@@ -1,1 +1,0 @@
-(disappear_1 + (n_disappear_1 * disappear_2))

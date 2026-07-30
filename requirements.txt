@@ -1,0 +1,11 @@
+# Python dependencies for the inertia-evaluation benchmarks (parallel-ec.py).
+# Install with:  pip install -r requirements.txt
+#
+# Versions below match the environment used in the paper (JAX 0.10.0 on CUDA
+# 12.9, SciPy 1.17.1). To reproduce the GPU columns, install a CUDA-enabled JAX
+# build instead of the CPU wheel, e.g.:  pip install "jax[cuda12]"
+# The code also runs CPU-only, in which case the GPU columns are skipped.
+
+numpy>=1.26
+scipy>=1.11
+jax>=0.10

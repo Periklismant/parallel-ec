@@ -1,1 +1,0 @@
-(close_moveDist_true * n_disappear_1 * n_disappear_2 * orientation_true * walking_1 * walking_2)

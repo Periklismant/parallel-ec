@@ -1,1 +1,0 @@
-(gap_start + (n_gap_start * (slow_motion_end + (n_slow_motion_end * slow_motion_start))))

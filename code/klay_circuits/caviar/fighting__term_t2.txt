@@ -1,1 +1,0 @@
-(close_fightDist_false * (running_1 + (n_running_1 * (running_2 + (n_running_2 * (walking_1 + (n_walking_1 * walking_2)))))))

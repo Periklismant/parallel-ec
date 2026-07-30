@@ -1,1 +1,0 @@
-(gap_end + (n_gap_end * gap_start))

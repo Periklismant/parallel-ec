@@ -1,0 +1,12 @@
+# Additional dependency for the KLay initiation/termination benchmark
+# (code/init_term_eval/benchmark_scaling.py), on top of the top-level
+# requirements.txt. Install with:
+#     pip install -r requirements.txt   (from this directory)
+#
+# The package's import name is `klay`. Without it, benchmark_scaling.py falls
+# back to a pure-JAX interpreter of the same circuits and reports the backend
+# as "jax-interp" instead of "klay"; only "klay" numbers are comparable to the
+# paper's.
+
+-r ../../requirements.txt
+klaycircuits>=0.1
